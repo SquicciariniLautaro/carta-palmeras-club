@@ -218,34 +218,68 @@ export function imprimirComanda(venta, opciones) {
   );
 }
 
-// Ticket de la venta para el cliente (no fiscal)
-export function imprimirTicket(venta, pagos = []) {
-  const items = (venta.venta_items ?? [])
+// Renglones de lo consumido (ticket y cuenta)
+function filasItems(items) {
+  return (items ?? [])
     .map(
-      (i) => `<div class="t-fila"><span>${i.cantidad} x ${esc(i.nombre)}${
+      (i) => `<div class="t-fila"><span>${i.cantidad} x ${esc(i.nombre)}${i.regalo ? " (regalo)" : ""}${
         i.detalle ? `<br><span class="t-det">${esc(i.detalle)}</span>` : ""
-      }${i.cantidad > 1 ? `<br><span class="t-det">${esc(formatearPesos(i.precio_unitario))} c/u</span>` : ""}</span><span>${esc(
+      }${i.cantidad > 1 && !i.regalo ? `<br><span class="t-det">${esc(formatearPesos(i.precio_unitario))} c/u</span>` : ""}</span><span>${esc(
         formatearPesos(i.subtotal)
       )}</span></div>`
     )
     .join("");
+}
+
+function encabezado(venta, aviso) {
+  return `
+      <p class="t-centro t-grande"><strong>${esc(NEGOCIO.nombre.toUpperCase())}</strong></p>
+      <p class="t-centro t-chico">${esc(aviso)}</p>
+      <hr>
+      <div class="t-fila"><span>${venta.numero != null ? `Venta N° ${esc(venta.numero)}` : ""}</span><span>${esc(formatearFechaHora(venta.created_at))}</span></div>
+      ${venta.cliente_nombre ? `<p>Cliente: ${esc(venta.cliente_nombre)}</p>` : ""}`;
+}
+
+// Ticket de la venta para el cliente (no fiscal)
+export function imprimirTicket(venta, pagos = []) {
   const listaPagos = pagos
     .map((p) => `<div class="t-fila"><span>${esc(METODOS_PAGO[p.metodo]?.nombre ?? p.metodo)}</span><span>${esc(formatearPesos(p.monto))}</span></div>`)
     .join("");
   imprimirHtml(`
     <div class="ticket">
-      <p class="t-centro t-grande"><strong>${esc(NEGOCIO.nombre.toUpperCase())}</strong></p>
-      <p class="t-centro t-chico">Comprobante no válido como factura</p>
+      ${encabezado(venta, "Comprobante no válido como factura")}
       <hr>
-      <div class="t-fila"><span>Venta N° ${esc(venta.numero)}</span><span>${esc(formatearFechaHora(venta.created_at))}</span></div>
-      ${venta.cliente_nombre ? `<p>Cliente: ${esc(venta.cliente_nombre)}</p>` : ""}
-      <hr>
-      ${items}
+      ${filasItems(venta.venta_items)}
       <hr>
       <div class="t-fila t-grande"><strong>TOTAL</strong><strong>${esc(formatearPesos(venta.total))}</strong></div>
       ${listaPagos ? `<hr><p class="t-chico">FORMA DE PAGO</p>${listaPagos}` : ""}
       <hr>
       <p class="t-centro">Gracias por su compra</p>
+    </div>`);
+}
+
+// Cuenta para llevarle al cliente ANTES de cobrar (precuenta): lo consumido hasta
+// ahora, lo que ya pagó (seña) y lo que falta. La cuenta sigue abierta, así que se
+// puede imprimir las veces que haga falta (por ejemplo, cuando se van algunos y
+// quieren dividir, y el resto se queda consumiendo).
+export function imprimirCuenta(venta, pagos = []) {
+  const pagado = pagos.reduce((acc, p) => acc + Number(p.monto), 0);
+  const falta = Math.round((Number(venta.total) - pagado) * 100) / 100;
+  imprimirHtml(`
+    <div class="ticket">
+      ${encabezado(venta, "CUENTA · NO ES COMPROBANTE DE PAGO")}
+      <hr>
+      ${filasItems(venta.venta_items)}
+      <hr>
+      <div class="t-fila t-grande"><strong>TOTAL</strong><strong>${esc(formatearPesos(venta.total))}</strong></div>
+      ${
+        pagado > 0
+          ? `<div class="t-fila"><span>Ya pagó (seña)</span><span>- ${esc(formatearPesos(pagado))}</span></div>
+             <div class="t-fila t-grande"><strong>FALTA PAGAR</strong><strong>${esc(formatearPesos(falta))}</strong></div>`
+          : ""
+      }
+      <hr>
+      <p class="t-centro t-chico">Cuenta al ${esc(formatearFechaHora(new Date()))}</p>
     </div>`);
 }
 

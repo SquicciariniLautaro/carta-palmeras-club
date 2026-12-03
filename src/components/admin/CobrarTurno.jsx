@@ -4,11 +4,11 @@ import { supabase, mensajeDeError } from "../../lib/supabase";
 import { formatearFecha, formatearPesos } from "../../lib/formato";
 import { leerConfigImpresora } from "../../lib/impresion";
 import { useCaja, useClientes } from "../../hooks/useCaja";
-import { IconoCheck } from "../ui/Iconos";
+import { IconoCheck, IconoImpresora } from "../ui/Iconos";
 import FormPagos from "./FormPagos";
 import { PAGO_INICIAL, pagoUsaCaja, pagosConMontos, validarPago } from "./pagosUtils";
 import { textoPagos } from "./ventasUtils";
-import { consumosDe, horario, imprimirTicketDeVenta, pagadoDe, restaDe, textoDuracion } from "./canchaUtils";
+import { consumosDe, horario, imprimirCuentaTurno, imprimirTicketDeVenta, pagadoDe, restaDe, textoDuracion } from "./canchaUtils";
 
 // Cobra lo que falta del turno: el alquiler más lo que consumieron (si dejó seña, solo el resto)
 export default function CobrarTurno({ turno, onCerrar, onCobrado }) {
@@ -66,6 +66,10 @@ export default function CobrarTurno({ turno, onCerrar, onCobrado }) {
           </ul>
         </details>
       )}
+
+      <button type="button" className="boton-secundario w-full py-2.5" onClick={() => imprimirCuentaTurno(turno)}>
+        <IconoImpresora className="size-4" /> Imprimir la cuenta sin cobrar
+      </button>
 
       <FormPagos total={total} valor={pago} onCambio={setPago} clientes={clientes} onClienteCreado={recargarClientes} />
 
