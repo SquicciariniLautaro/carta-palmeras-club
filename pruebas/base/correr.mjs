@@ -174,6 +174,15 @@ await prueba("el empleado reserva al precio del dueño (1 h 30 = $45.000)", asyn
 });
 await rechaza("se pisa con otro turno", () => reservar(EMPLEADO, "2030-01-10", "21:00", 60, 30000), "ya está reservada");
 await prueba("el dueño puede hacer un precio especial", () => reservar(DUENO, "2030-01-10", "22:00", 60, 20000, "Amigos del club"));
+// Los de las 00:00 se guardan con la fecha real (el día siguiente) y se ven en la grilla de la noche anterior
+await prueba("turno de las 00:00 después del de las 23:00", async () => {
+  await reservar(EMPLEADO, "2030-01-22", "23:00", 60, 30000, "Los de las 23");
+  await reservar(EMPLEADO, "2030-01-23", "00:00", 60, 30000, "Los de las 00");
+});
+await rechaza("el de las 00:00 se pisa con uno de las 23:00 que dura 2 h", async () => {
+  await reservar(EMPLEADO, "2030-01-20", "23:00", 120, 60000, "Largo");
+  await reservar(EMPLEADO, "2030-01-21", "00:00", 60, 30000, "Pisado");
+}, "ya está reservada");
 await rechaza("la seña no puede ser todo", () =>
   como(EMPLEADO, () => q("select senar_turno_cancha($1, 45000, 'efectivo')", [turno])), "menor que lo que falta");
 await prueba("el empleado cobra una seña de $10.000", async () => {

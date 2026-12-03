@@ -2,9 +2,9 @@ import { useState } from "react";
 import toast from "react-hot-toast";
 import { supabase, mensajeDeError } from "../../lib/supabase";
 import { formatearFechaHora, formatearPesos } from "../../lib/formato";
-import { imprimirTicket, leerConfigImpresora } from "../../lib/impresion";
+import { imprimirCuenta, imprimirTicket, leerConfigImpresora } from "../../lib/impresion";
 import { useCaja, useClientes } from "../../hooks/useCaja";
-import { IconoCheck } from "../ui/Iconos";
+import { IconoCheck, IconoImpresora } from "../ui/Iconos";
 import Modal from "../ui/Modal";
 import FormPagos from "./FormPagos";
 import { PAGO_INICIAL, pagoUsaCaja, pagosConMontos, validarPago } from "./pagosUtils";
@@ -71,6 +71,10 @@ function Contenido({ venta, onCerrar, onCobrada }) {
           ))}
         </ul>
       </details>
+
+      <button type="button" className="boton-secundario w-full py-2.5" onClick={() => imprimirCuenta(venta, venta.pagos ?? [])}>
+        <IconoImpresora className="size-4" /> Imprimir la cuenta sin cobrar
+      </button>
 
       {sinNadaQueCobrar ? (
         <p className="rounded-xl bg-fondo p-3 text-sm">No queda nada por cobrar: la cuenta se cierra en $ 0, sin pasar por la caja.</p>

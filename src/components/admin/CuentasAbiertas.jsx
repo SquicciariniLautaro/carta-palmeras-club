@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import { supabase, mensajeDeError } from "../../lib/supabase";
 import { fechaInput, formatearFecha, formatearHora, formatearPesos, normalizarTexto } from "../../lib/formato";
-import { imprimirTicket } from "../../lib/impresion";
-import { IconoActualizar, IconoBasura, IconoBuscar, IconoCheck, IconoEditar, IconoMas, IconoPelota, IconoRecibo, IconoRegalo, IconoReloj, IconoVaso } from "../ui/Iconos";
+import { imprimirCuenta } from "../../lib/impresion";
+import { IconoActualizar, IconoBasura, IconoBuscar, IconoCheck, IconoEditar, IconoImpresora, IconoMas, IconoPelota, IconoRegalo, IconoReloj, IconoVaso } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
 import Confirmar from "../ui/Confirmar";
 import Modal from "../ui/Modal";
@@ -11,8 +11,8 @@ import SumarACuenta from "./SumarACuenta";
 import CobrarVenta from "./CobrarVenta";
 import CobrarTurno from "./CobrarTurno";
 import EditarVenta from "./EditarVenta";
-import { ESTADOS_ABIERTOS, TURNOS, pagadoDeVenta, tiempoDesde, valorRegalos } from "./ventasUtils";
-import { COLUMNAS_TURNO, aMinutos, estaCobrado, horario, pagadoDe, totalTurnoDe } from "./canchaUtils";
+import { ESTADOS_ABIERTOS, TURNOS, desdeInput, pagadoDeVenta, tiempoDesde, valorRegalos } from "./ventasUtils";
+import { COLUMNAS_TURNO, aMinutos, estaCobrado, horario, imprimirCuentaTurno, pagadoDe, sumarDias, totalTurnoDe } from "./canchaUtils";
 
 const COLUMNAS_VENTA = "*, venta_items(*), pagos(id, metodo, monto, cliente_id, usuario, clientes(nombre))";
 // Turnos de cancha sin cobrar de los últimos días (los de más atrás se ven en Cancha)
@@ -28,12 +28,14 @@ function inicioDeHoy() {
 
 async function obtenerCuentas() {
   const hoy = fechaInput(new Date());
+  // Mañana también: un turno de las 00:00 tiene que aparecer un rato antes de la medianoche
+  const manana = sumarDias(hoy, 1);
   const desde = fechaInput(Date.now() - (DIAS_CANCHA - 1) * 864e5);
-  // Los turnos fijos de hoy se anotan solos (como en la grilla de Cancha)
-  await supabase.rpc("preparar_turnos_fijos", { fecha: hoy });
+  // Los turnos fijos se anotan solos (como en la grilla de Cancha)
+  await Promise.all([supabase.rpc("preparar_turnos_fijos", { fecha: hoy }), supabase.rpc("preparar_turnos_fijos", { fecha: manana })]);
   const [ventas, turnos, regalos] = await Promise.all([
     supabase.from("ventas").select(COLUMNAS_VENTA).eq("es_cuenta", true).in("estado", ESTADOS_ABIERTOS).order("created_at").limit(300),
-    supabase.from("cancha_turnos").select(COLUMNAS_TURNO).gte("fecha", desde).lte("fecha", hoy).order("fecha").order("desde"),
+    supabase.from("cancha_turnos").select(COLUMNAS_TURNO).gte("fecha", desde).lte("fecha", manana).order("fecha").order("desde"),
     supabase
       .from("venta_items")
       .select("id, nombre, detalle, cantidad, precio_lista, ventas!inner(id, numero, cliente_nombre, created_at, turno, estado)")
@@ -46,14 +48,14 @@ async function obtenerCuentas() {
   return { ventas: ventas.data, turnos: turnos.data, regalos: regalos.data ?? [] };
 }
 
-// Turno de cancha que ya es una cuenta para cobrar: de días anteriores, de hoy si ya
-// está por empezar, o si ya tiene consumos o seña anotados
+// Turno de cancha que ya es una cuenta para cobrar: si ya empezó o está por empezar
+// (también los de días anteriores), o si ya tiene consumos o seña anotados
 function turnoPendiente(t, ahora) {
   if (estaCobrado(t)) return false;
-  const hoy = fechaInput(new Date(ahora));
-  if (t.fecha < hoy || t.venta_id) return true;
-  const minutosAhora = new Date(ahora).getHours() * 60 + new Date(ahora).getMinutes();
-  return aMinutos(t.desde) - ANTES_DEL_TURNO_MIN <= minutosAhora;
+  if (t.venta_id) return true;
+  const inicio = desdeInput(t.fecha);
+  inicio.setMinutes(aMinutos(t.desde) - ANTES_DEL_TURNO_MIN);
+  return inicio.getTime() <= ahora;
 }
 
 // Mesas, barra y cancha en una sola lista con la misma forma
@@ -96,7 +98,7 @@ function Resumen({ titulo, valor, detalle, tono = "" }) {
   );
 }
 
-function TarjetaCuenta({ cuenta, ahora, onSumar, onRegalo, onCobrar, onTicket, onEditar, onBorrar }) {
+function TarjetaCuenta({ cuenta, ahora, onSumar, onRegalo, onCobrar, onImprimir, onEditar, onBorrar }) {
   const esCancha = cuenta.tipo === "cancha";
   const regalos = valorRegalos(cuenta.items);
   return (
@@ -170,21 +172,26 @@ function TarjetaCuenta({ cuenta, ahora, onSumar, onRegalo, onCobrar, onTicket, o
           <span className="text-xs font-semibold uppercase tracking-wide text-tinta-suave">Falta cobrar</span>
           <span className="cifras text-2xl font-bold">{formatearPesos(cuenta.falta)}</span>
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <button type="button" className="boton-secundario py-2.5" onClick={onSumar}>
+        <div className="grid grid-cols-3 gap-2">
+          <button type="button" className="boton-secundario px-2 py-2.5" onClick={onSumar}>
             <IconoMas className="size-4" /> Sumar
           </button>
-          <button type="button" className="boton-secundario py-2.5 text-regalo" onClick={onRegalo}>
+          <button type="button" className="boton-secundario px-2 py-2.5 text-regalo" onClick={onRegalo}>
             <IconoRegalo className="size-4" /> Regalo
+          </button>
+          <button
+            type="button"
+            className="boton-secundario px-2 py-2.5"
+            onClick={onImprimir}
+            title="Imprimir la cuenta para llevarle al cliente, sin cobrarla (sigue abierta y se puede seguir sumando)"
+          >
+            <IconoImpresora className="size-4" /> Cuenta
           </button>
         </div>
         <button type="button" className="boton w-full bg-emerald-600 py-3 text-base text-white shadow-md hover:bg-emerald-700" onClick={onCobrar}>
           <IconoCheck className="size-5" /> Cobrar y cerrar
         </button>
         <div className="flex flex-wrap items-center justify-end gap-0.5">
-          <button type="button" className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-tinta-suave hover:bg-borde hover:text-tinta" onClick={onTicket}>
-            <IconoRecibo className="size-4" /> Precuenta
-          </button>
           {cuenta.venta && (
             <button type="button" className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-tinta-suave hover:bg-borde hover:text-tinta" onClick={onEditar}>
               <IconoEditar className="size-4" /> Corregir
@@ -263,13 +270,10 @@ export default function CuentasAbiertas({ comidas, categorias, actualizacion = 0
   const unidadesRegaladas = regalosHoy.reduce((acc, r) => acc + r.cantidad, 0);
   const falta = cuentas.reduce((acc, c) => acc + c.falta, 0);
 
-  function precuenta(cuenta) {
-    imprimirTicket(
-      cuenta.venta
-        ? { ...cuenta.venta, venta_items: cuenta.items }
-        : { numero: "—", created_at: new Date().toISOString(), cliente_nombre: `Cancha · ${cuenta.nombre}`, total: cuenta.total, venta_items: cuenta.items },
-      cuenta.venta?.pagos ?? []
-    );
+  // La cuenta impresa para llevarle al cliente: no cobra ni cierra nada
+  function imprimirLaCuenta(cuenta) {
+    if (cuenta.turno) imprimirCuentaTurno(cuenta.turno);
+    else imprimirCuenta(cuenta.venta, cuenta.venta.pagos ?? []);
   }
 
   async function borrar() {
@@ -371,7 +375,7 @@ export default function CuentasAbiertas({ comidas, categorias, actualizacion = 0
                 setASumar(c.tipo === "cancha" ? { tipo: "turno", turno: c.turno, regalo: true } : { tipo: "venta", venta: c.venta, regalo: true })
               }
               onCobrar={() => setACobrar(c)}
-              onTicket={() => precuenta(c)}
+              onImprimir={() => imprimirLaCuenta(c)}
               onEditar={() => setAEditar(c.venta)}
               onBorrar={() => setABorrar(c)}
             />
