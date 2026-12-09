@@ -55,7 +55,7 @@ function FilaCategoria({ categoria, cantidad, esPrimera, esUltima, onRenombrar, 
       />
       <label
         className="flex items-center gap-1.5 text-xs text-tinta-suave"
-        title="Bebidas, golosinas: llevan stock y no necesitan comanda de cocina"
+        title="Bebidas, golosinas, snacks: llevan stock y no necesitan comanda de cocina"
       >
         <input
           type="checkbox"
@@ -161,7 +161,7 @@ export default function Categorias({ turno = "noche", categorias, comidas, onCam
             : "Categorías del menú del mediodía (por ejemplo: Platos del día, Minutas, Postres). Solo se pueden borrar si no tienen platos."}
         </p>
         <p className="mt-1 text-sm text-tinta-suave">
-          Marcá como <strong>Kiosco</strong> las de bebidas y golosinas: son las únicas que llevan stock, y si una venta es solo de eso la
+          Marcá como <strong>Kiosco</strong> las de bebidas, golosinas, snacks, galletas…: son las únicas que llevan stock, y si una venta es solo de eso la
           comanda de cocina es opcional.
         </p>
       </div>

@@ -156,8 +156,54 @@ function Ajustar({ comida, onCerrar, onAjustado }) {
   );
 }
 
-// Stock de bebidas y golosinas del turno: lo que hay, avisos, carga de
-// mercadería, ajustes (dueño) e historial de movimientos.
+// Categorías del turno que todavía no llevan stock (snacks, galletas…): el
+// dueño las pasa a Kiosco desde acá mismo; el empleado ve a quién pedírselo.
+function OtrasCategorias({ categorias, comidas, abierto, onCambio }) {
+  const { esDueno } = useRol();
+  const [guardando, setGuardando] = useState(null);
+  const otras = categorias
+    .filter((k) => !k.controla_stock)
+    .map((k) => ({ ...k, productos: comidas.filter((c) => c.categoria_id === k.id).length }));
+  if (otras.length === 0) return null;
+
+  async function llevarStock(categoria) {
+    setGuardando(categoria.id);
+    const { error } = await supabase.from("categorias").update({ controla_stock: true }).eq("id", categoria.id);
+    setGuardando(null);
+    if (error) return toast.error(mensajeDeError(error, "No se pudo guardar."));
+    toast.success(`"${categoria.nombre}" ya lleva stock: cargale la mercadería`);
+    onCambio();
+  }
+
+  return (
+    <details className="tarjeta p-3 text-sm" open={abierto}>
+      <summary className="cursor-pointer font-semibold">¿No aparece algún producto? (snacks, galletas…)</summary>
+      <p className="mt-2 text-tinta-suave">
+        Acá solo aparecen las categorías marcadas como <strong>Kiosco</strong>.
+        {esDueno
+          ? " Tocá “Llevar stock” en la que falte y sus productos aparecen arriba para cargarles mercadería. Lo que se venda de ahí no pide comanda de cocina."
+          : " Pedile al dueño que marque la que falte como Kiosco (en Categorías o desde acá)."}
+      </p>
+      <ul className="mt-2 divide-y divide-borde">
+        {otras.map((k) => (
+          <li key={k.id} className="flex items-center justify-between gap-3 py-2">
+            <span>
+              {k.nombre} <span className="text-xs text-tinta-suave">· {cantidad(k.productos, "producto", "productos")}</span>
+            </span>
+            {esDueno && (
+              <button type="button" className="boton-secundario px-3 py-1.5 text-xs" onClick={() => llevarStock(k)} disabled={guardando !== null}>
+                {guardando === k.id ? "Guardando…" : "Llevar stock"}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+// Stock de kiosco del turno (bebidas, golosinas, snacks…): lo que hay, avisos,
+// carga de mercadería, ajustes (dueño) e historial de movimientos.
 export default function Stock({ turno, comidas, categorias, cargando, actualizacion = 0, onCambio }) {
   const { esDueno } = useRol();
   const [cargar, setCargar] = useState(null); // null | { inicial }
@@ -240,12 +286,15 @@ export default function Stock({ turno, comidas, categorias, cargando, actualizac
 
   if (productos.length === 0) {
     return (
-      <div className="tarjeta mx-auto max-w-lg p-6 text-center text-sm text-tinta-suave">
-        <p className="font-semibold text-tinta">Todavía no hay productos con stock en este turno.</p>
-        <p className="mt-1">
-          Solo llevan stock las categorías marcadas como <strong>Kiosco</strong> (bebidas y golosinas).
-          {esDueno ? " Marcalas en Categorías y cargá ahí sus productos." : " Las marca el dueño en Categorías."}
-        </p>
+      <div className="mx-auto max-w-lg space-y-3">
+        <div className="tarjeta p-6 text-center text-sm text-tinta-suave">
+          <p className="font-semibold text-tinta">Todavía no hay productos con stock en este turno.</p>
+          <p className="mt-1">
+            Solo llevan stock las categorías marcadas como <strong>Kiosco</strong> (bebidas, golosinas, snacks…).
+            {esDueno ? " Elegí abajo cuáles." : " Las marca el dueño."}
+          </p>
+        </div>
+        <OtrasCategorias categorias={categorias} comidas={comidas} abierto onCambio={onCambio} />
       </div>
     );
   }
@@ -254,7 +303,7 @@ export default function Stock({ turno, comidas, categorias, cargando, actualizac
     <section className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Stock de bebidas y golosinas</h1>
+          <h1 className="text-xl font-semibold">Stock de kiosco</h1>
           <p className="text-sm text-tinta-suave">Cada venta lo descuenta sola. Cuando llega mercadería, cargala acá.</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -301,6 +350,8 @@ export default function Stock({ turno, comidas, categorias, cargando, actualizac
           </li>
         ))}
       </ul>
+
+      <OtrasCategorias categorias={categorias} comidas={comidas} onCambio={onCambio} />
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
