@@ -408,6 +408,73 @@ await prueba("sacar todos los consumos borra la cuenta y el turno queda reservad
   await como(EMPLEADO, () => q("delete from cancha_turnos where id = $1", [tc]));
 });
 
+// ---------------------------------------------------------------------------
+console.log("\nCuentas corrientes: perdonar deuda");
+const saldoDe = async (c) => Number((await uno("select saldo from clientes_saldos where id = $1", [c])).saldo);
+const resumenDe = async (c) => (await uno("select _resumen_caja($1) as r", [c])).r;
+let deudor;
+await prueba("le fían $6.000 a los del partido", async () => {
+  deudor = (await como(EMPLEADO, () => uno("insert into clientes (nombre) values ('Los del partido') returning id"))).id;
+  await como(EMPLEADO, () => venta([{ comida_id: AGUA, cantidad: 3 }], [{ metodo: "cuenta_corriente", monto: null, cliente_id: deudor }]));
+  igual(await saldoDe(deudor), 6000, "saldo");
+});
+await rechaza("el empleado no perdona deudas", () => como(EMPLEADO, () => q("select perdonar_deuda($1)", [deudor])), "Solo el dueño");
+await rechaza("el empleado no anota un perdón a mano", () =>
+  como(EMPLEADO, () => q("insert into cuenta_perdones (cliente_id, monto) values ($1, 6000)", [deudor])), "permission denied");
+await rechaza("no se perdona más de lo que debe", () => como(DUENO, () => q("select perdonar_deuda($1, 7000)", [deudor])), "mayor a lo que debe");
+let antesPerdon;
+await prueba("el dueño perdona una parte ($1.000) y no toca la caja", async () => {
+  antesPerdon = await resumenDe(caja);
+  const r = (await como(DUENO, () => uno("select perdonar_deuda($1, 1000, 'Ganaron el partido') as r", [deudor]))).r;
+  igual(r.saldo, 5000, "saldo");
+  igual((await resumenDe(caja)).efectivo_esperado, antesPerdon.efectivo_esperado, "efectivo esperado");
+});
+await prueba("perdona el resto y lo da de baja", async () => {
+  const r = (await como(DUENO, () => uno("select perdonar_deuda($1, null, 'No va a pagar', true) as r", [deudor]))).r;
+  igual(r.perdonado, 5000, "perdonado");
+  const c = await como(EMPLEADO, () => uno("select saldo, total_perdonado, activo from clientes_saldos where id = $1", [deudor]));
+  igual(`${Number(c.saldo)} ${Number(c.total_perdonado)} ${c.activo}`, "0 6000 false", "cuenta");
+  igual((await resumenDe(caja)).total_vendido, antesPerdon.total_vendido, "total vendido");
+});
+await rechaza("sin deuda no hay nada que perdonar", () => como(DUENO, () => q("select perdonar_deuda($1)", [deudor])), "no tiene deuda");
+await prueba("el empleado ve los perdones y quedan en Actividad", async () => {
+  igual((await como(EMPLEADO, () => q("select monto from cuenta_perdones where cliente_id = $1", [deudor]))).length, 2, "perdones");
+  igual((await uno("select count(*)::int as n from actividad where accion = 'Perdonó una deuda'")).n, 2, "actividad");
+});
+await rechaza("la carta online no ve los perdones", () => anonimo(() => q("select * from cuenta_perdones")), "permission denied");
+
+// ---------------------------------------------------------------------------
+console.log("\nArqueo: turno señado en un arqueo y cobrado en otro");
+let tArqueo;
+let cancha0;
+let caja2;
+await prueba("seña de $8.000 en el arqueo 1 y se cierra", async () => {
+  cancha0 = Number((await resumenDe(caja)).vendido_cancha);
+  tArqueo = await reservar(EMPLEADO, "2030-03-01", "20:00", 60, 30000, "Seña y resto");
+  await como(EMPLEADO, () => q("select senar_turno_cancha($1, 8000, 'efectivo')", [tArqueo]));
+  await como(EMPLEADO, () => q("select cerrar_caja($1, 0)", [caja]));
+});
+await prueba("el resto ($22.000) entra en el arqueo 2 y cada uno muestra lo suyo", async () => {
+  caja2 = (await como(EMPLEADO, () => uno("select abrir_caja(0) as c"))).c.id;
+  await como(EMPLEADO, () => q("select cobrar_turno_cancha($1, $2::jsonb)", [tArqueo, J(EFECTIVO)]));
+  const r2 = await resumenDe(caja2);
+  igual(`${Number(r2.vendido_cancha)} ${Number(r2.total_vendido)}`, "22000 22000", "arqueo 2");
+  igual(Number((await resumenDe(caja)).vendido_cancha) - cancha0, 8000, "arqueo 1 (solo la seña)");
+});
+await prueba("noche + mediodía + cancha = total vendido", async () => {
+  for (const c of [caja, caja2]) {
+    const r = await resumenDe(c);
+    igual(Number(r.vendido_noche) + Number(r.vendido_mediodia) + Number(r.vendido_cancha), Number(r.total_vendido), "suma");
+  }
+});
+await prueba("la actualización corrige los arqueos cerrados", async () => {
+  await db.exec("alter table cajas disable trigger cajas_bloquear_cerrada; update cajas set resumen = resumen || '{\"vendido_cancha\": 999999}' where id = '" + caja + "'; alter table cajas enable trigger cajas_bloquear_cerrada;");
+  await db.exec(leerSql("actualizacion-2026-12-17-perdones-y-arqueo.sql"));
+  const r = (await uno("select resumen from cajas where id = $1", [caja])).resumen;
+  igual(Number(r.vendido_cancha) - cancha0, 8000, "vendido cancha guardado");
+  igual((await uno("select estado from cajas where id = $1", [caja])).estado, "cerrada", "sigue cerrada");
+});
+
 const { fallas, total } = resultado();
 console.log(fallas ? `\n${fallas} de ${total} pruebas fallaron\n` : `\nLas ${total} pruebas dieron bien\n`);
 process.exit(fallas ? 1 : 0);

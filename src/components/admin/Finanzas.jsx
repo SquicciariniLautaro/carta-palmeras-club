@@ -4,10 +4,11 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { supabase, mensajeDeError } from "../../lib/supabase";
 import { cantidad, claveDia, fechaInput, formatearPesos, formatearPorcentaje } from "../../lib/formato";
 import { descargarExcel } from "../../lib/excel";
-import { hojaArqueos, hojaCobros, hojaCuentas, hojaGastos, hojaProductos, hojaRegalos, hojaVentas } from "../../lib/reportes";
+import { hojaArqueos, hojaCobros, hojaCuentas, hojaGastos, hojaPerdones, hojaProductos, hojaRegalos, hojaVendidoCategorias, hojaVendidoProductos, hojaVentas } from "../../lib/reportes";
 import { IconoAlerta, IconoExcel, IconoRegalo } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
 import { RANGOS_MES, calcularRango, hoyInput, sufijoArchivo, textoPeriodo } from "./ventasUtils";
+import { resumenPorProducto } from "./productosUtils";
 
 // Colores de las series (validados para daltonismo sobre el fondo del panel)
 const COLOR_INGRESOS = "#2a78d6";
@@ -20,7 +21,7 @@ const formatoCorto = new Intl.NumberFormat("es-AR", { style: "currency", currenc
 async function obtenerFinanzas({ desde, hasta }) {
   const desdeIso = desde.toISOString();
   const hastaIso = hasta.toISOString();
-  const [ventas, pagos, gastos, pendientes, clientes, cajas, regalos] = await Promise.all([
+  const [ventas, pagos, gastos, pendientes, clientes, cajas, regalos, perdones] = await Promise.all([
     supabase
       .from("ventas")
       .select("*, venta_items(*), pagos(metodo, monto)")
@@ -48,6 +49,14 @@ async function obtenerFinanzas({ desde, hasta }) {
       .gte("ventas.created_at", desdeIso)
       .lt("ventas.created_at", hastaIso)
       .limit(20000),
+    // Deudas de cuentas corrientes que perdonó el dueño
+    supabase
+      .from("cuenta_perdones")
+      .select("*, clientes(nombre)")
+      .gte("created_at", desdeIso)
+      .lt("created_at", hastaIso)
+      .order("created_at")
+      .limit(10000),
   ]);
   const error = [ventas, pagos, gastos, pendientes, clientes, cajas].find((r) => r.error)?.error;
   if (error) throw error;
@@ -60,6 +69,8 @@ async function obtenerFinanzas({ desde, hasta }) {
     cajas: cajas.data,
     // Si todavía no se corrió el SQL nuevo, los regalos no están: no frenamos el resto
     regalos: regalos.error ? [] : [...regalos.data].sort((a, b) => a.ventas.created_at.localeCompare(b.ventas.created_at)),
+    // Igual: sin el SQL del 17/12 no hay perdones
+    perdones: perdones.error ? [] : perdones.data,
   };
 }
 
@@ -79,7 +90,9 @@ function calcular(d) {
   const gastosPagados = suma(d.gastos.filter((g) => g.estado === "pagado"));
   const porPagar = suma(d.pendientes);
   const porCobrar = d.clientes.reduce((acc, c) => acc + Math.max(0, Number(c.saldo)), 0);
-  const ganancia = ventas - gastos;
+  const perdonado = suma(d.perdones);
+  // Lo perdonado se había contado como venta (fiada) y no se va a cobrar nunca
+  const ganancia = ventas - gastos - perdonado;
   const flujo = cobrado - gastosPagados;
   const libre = flujo - porPagar;
   const regalado = d.regalos.reduce((acc, r) => acc + Number(r.precio_lista ?? 0) * r.cantidad, 0);
@@ -109,6 +122,7 @@ function calcular(d) {
     porPagar,
     vencidos: d.pendientes.filter((g) => g.vencimiento && g.vencimiento < hoyInput()).length,
     porCobrar,
+    perdonado,
     ganancia,
     margen: ventas > 0 ? ganancia / ventas : null,
     flujo,
@@ -192,7 +206,8 @@ function hojaResumen(r, periodo) {
       { concepto: "Gastos del período", valor: r.gastos, detalle: "Pagados y pendientes, por fecha del gasto" },
       { concepto: "   Costos fijos", valor: r.gastosFijos },
       { concepto: "   Costos variables", valor: r.gastosVariables },
-      { concepto: "GANANCIA DEL PERÍODO", valor: r.ganancia, destacado: true, detalle: "Ventas − gastos" },
+      { concepto: "Deudas perdonadas (cuentas corrientes)", valor: r.perdonado, detalle: "Ventas fiadas que no se van a cobrar" },
+      { concepto: "GANANCIA DEL PERÍODO", valor: r.ganancia, destacado: true, detalle: "Ventas − gastos − deudas perdonadas" },
       { concepto: "Margen sobre ventas", valor: r.margen ?? 0, tipo: "porcentaje" },
       {
         concepto: "Regalos y cortesías (a precio de carta)",
@@ -215,7 +230,7 @@ function hojaResumen(r, periodo) {
 }
 
 // Finanzas: cuánto se vende, cuánto se gana y cuánto se puede gastar
-export default function Finanzas() {
+export default function Finanzas({ comidas = [], categorias = [] }) {
   const [rango, setRango] = useState("mes");
   const [desdeTexto, setDesdeTexto] = useState(() => fechaInput(new Date(new Date().getFullYear(), new Date().getMonth(), 1)));
   const [hastaTexto, setHastaTexto] = useState(hoyInput);
@@ -250,9 +265,12 @@ export default function Finanzas() {
         hojaResumen(r, periodo),
         hojaVentas(datos.ventas, sub),
         hojaProductos(datos.ventas, sub),
+        hojaVendidoProductos(resumenPorProducto(datos.ventas, comidas, categorias), sub),
+        hojaVendidoCategorias(resumenPorProducto(datos.ventas, comidas, categorias), sub),
         hojaRegalos(datos.regalos, sub),
         hojaCobros(datos.pagos, sub),
         hojaGastos(datos.gastos, sub),
+        hojaPerdones(datos.perdones, sub),
         hojaArqueos(datos.cajas, sub),
         hojaCuentas(datos.clientes, `Saldos al ${new Date().toLocaleDateString("es-AR")}`),
       ]);
@@ -320,6 +338,7 @@ export default function Finanzas() {
               <p className={`cifras mt-1 text-4xl font-bold ${r.ganancia >= 0 ? "text-emerald-800" : "text-rojo"}`}>{formatearPesos(r.ganancia)}</p>
               <p className="mt-1 text-sm text-tinta-suave">
                 Ventas {formatearPesos(r.ventas)} − gastos {formatearPesos(r.gastos)}
+                {r.perdonado > 0 && ` − deudas perdonadas ${formatearPesos(r.perdonado)}`}
                 {r.margen != null && ` · margen ${formatearPorcentaje(r.margen)}`}
               </p>
             </div>
@@ -362,7 +381,7 @@ export default function Finanzas() {
               }
             />
             <Tarjeta titulo="Dinero que quedó" valor={formatearPesos(r.flujo)} tono={r.flujo < 0 ? "text-rojo" : ""} detalle="Lo que entró menos lo que se pagó" />
-            <Tarjeta titulo="Por cobrar (cuentas corrientes)" valor={formatearPesos(r.porCobrar)} detalle={`Fiado en el período: ${formatearPesos(r.fiado)}`} />
+            <Tarjeta titulo="Por cobrar (cuentas corrientes)" valor={formatearPesos(r.porCobrar)} detalle={`Fiado en el período: ${formatearPesos(r.fiado)}${r.perdonado > 0 ? ` · Perdonado: ${formatearPesos(r.perdonado)}` : ""}`} />
             <Tarjeta
               titulo="Por pagar (facturas pendientes)"
               valor={formatearPesos(r.porPagar)}
@@ -497,7 +516,7 @@ export default function Finanzas() {
             <div className="tarjeta space-y-2 p-4 text-sm">
               <h2 className="text-sm font-semibold">Cómo leer estos números</h2>
               <p>
-                <strong>Ganancia:</strong> lo que vendiste menos lo que gastaste en el período. Incluye lo vendido a cuenta corriente y las facturas que todavía no pagaste.
+                <strong>Ganancia:</strong> lo que vendiste menos lo que gastaste en el período. Incluye lo vendido a cuenta corriente y las facturas que todavía no pagaste. Si perdonaste deudas de cuentas corrientes, también se restan.
               </p>
               <p>
                 <strong>Dinero que quedó:</strong> la plata que realmente entró (efectivo y transferencias, incluidos los pagos de cuentas corrientes) menos los gastos que ya pagaste.
