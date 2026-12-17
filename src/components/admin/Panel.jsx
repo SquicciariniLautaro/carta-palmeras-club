@@ -11,6 +11,7 @@ import Logo from "../ui/Logo";
 import {
   IconoAlerta,
   IconoBilletera,
+  IconoBolsa,
   IconoCaja,
   IconoCampana,
   IconoGrafico,
@@ -32,6 +33,7 @@ import ConfigImpresora from "./ConfigImpresora";
 import Cancha from "./Cancha";
 import CuentasAbiertas from "./CuentasAbiertas";
 import Actividad from "./Actividad";
+import VendidoPorProducto from "./VendidoPorProducto";
 import { conStockBajo, idsDeKiosco, necesitaCocina } from "./ventasUtils";
 
 // soloDueno: los empleados no la ven (la base tampoco les deja leer los gastos)
@@ -44,6 +46,7 @@ const SECCIONES = [
   { id: "cuentas", nombre: "Cuentas corrientes", Icono: IconoLibreta },
   { id: "gastos", nombre: "Gastos y costos", Icono: IconoBilletera, soloDueno: true },
   { id: "finanzas", nombre: "Finanzas", Icono: IconoGrafico, soloDueno: true },
+  { id: "productos", nombre: "Vendido por producto", Icono: IconoBolsa, soloDueno: true },
   { id: "actividad", nombre: "Actividad", Icono: IconoReloj, soloDueno: true },
 ];
 
@@ -376,7 +379,9 @@ function PanelContenido({ sesion, rol }) {
         ) : seccion === "gastos" && esDueno ? (
           <Gastos />
         ) : seccion === "finanzas" && esDueno ? (
-          <Finanzas />
+          <Finanzas comidas={datos.comidas} categorias={datos.categorias} />
+        ) : seccion === "productos" && esDueno ? (
+          <VendidoPorProducto comidas={datos.comidas} categorias={datos.categorias} />
         ) : seccion === "actividad" && esDueno ? (
           <Actividad />
         ) : null}

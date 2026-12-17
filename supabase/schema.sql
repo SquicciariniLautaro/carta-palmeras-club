@@ -280,6 +280,19 @@ create index if not exists pagos_venta_idx on public.pagos (venta_id);
 create index if not exists pagos_cliente_idx on public.pagos (cliente_id);
 create index if not exists pagos_caja_idx on public.pagos (caja_id);
 
+-- Deudas de cuentas corrientes que el dueño perdona (no entra plata a la caja)
+create table if not exists public.cuenta_perdones (
+  id         uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  cliente_id uuid not null references public.clientes (id) on delete restrict,
+  monto      numeric(12,2) not null check (monto > 0),
+  motivo     text check (motivo is null or length(motivo) <= 200),
+  usuario    text default (auth.jwt() ->> 'email')
+);
+
+create index if not exists cuenta_perdones_cliente_idx on public.cuenta_perdones (cliente_id);
+create index if not exists cuenta_perdones_created_at_idx on public.cuenta_perdones (created_at desc);
+
 -- Ingresos y retiros de efectivo de la caja que no son ventas
 -- (cambio que se agrega, retiro del dueño, etc.)
 create table if not exists public.caja_movimientos (
@@ -1478,11 +1491,12 @@ stable
 security definer
 set search_path = public
 as $$
-  select coalesce(sum(case when metodo = 'cuenta_corriente' then monto
-                           when concepto = 'cobro_cuenta' then -monto
-                           else 0 end), 0)
-    from public.pagos
-   where cliente_id = p_cliente_id;
+  select coalesce((select sum(case when metodo = 'cuenta_corriente' then monto
+                                   when concepto = 'cobro_cuenta' then -monto
+                                   else 0 end)
+                     from public.pagos
+                    where cliente_id = p_cliente_id), 0)
+       - coalesce((select sum(monto) from public.cuenta_perdones where cliente_id = p_cliente_id), 0);
 $$;
 
 create or replace function public._pesos(p numeric)
@@ -1656,11 +1670,12 @@ begin
     select coalesce(sum(monto), 0) as gastos_efectivo
       from public.gastos where caja_id = p_caja_id
   ), x as (
-    select coalesce(sum(v.total) filter (where v.turno = 'noche'), 0)    as vendido_noche,
-           coalesce(sum(v.total) filter (where v.turno = 'mediodia'), 0) as vendido_mediodia,
-           coalesce(sum(v.total) filter (where v.turno = 'cancha'), 0)   as vendido_cancha
-      from public.ventas v
-     where v.id in (select venta_id from p where venta_id is not null)
+    -- Lo cobrado en este arqueo, por turno (una seña cuenta en el arqueo en que se pagó)
+    select coalesce(sum(p.monto) filter (where v.turno = 'noche'), 0)    as vendido_noche,
+           coalesce(sum(p.monto) filter (where v.turno = 'mediodia'), 0) as vendido_mediodia,
+           coalesce(sum(p.monto) filter (where v.turno = 'cancha'), 0)   as vendido_cancha
+      from p join public.ventas v on v.id = p.venta_id
+     where p.concepto = 'venta'
   )
   select jsonb_build_object(
     'monto_inicial', c.monto_inicial,
@@ -1992,6 +2007,60 @@ begin
           round(cobrar_cuenta_corriente.monto, 2), 'cobro_cuenta', v_nota);
 
   return jsonb_build_object('saldo', public._saldo_cliente(cobrar_cuenta_corriente.cliente_id));
+end;
+$$;
+
+-- Solo dueño: perdona la deuda de un cliente (toda, o una parte con monto).
+-- No es un cobro: no pasa por la caja. Con dar_de_baja, además lo da de baja
+-- para que no se le fíe más y salga de la lista de activos.
+create or replace function public.perdonar_deuda(
+  cliente_id uuid,
+  monto numeric default null,
+  motivo text default null,
+  dar_de_baja boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_cli    public.clientes%rowtype;
+  v_saldo  numeric(12,2);
+  v_monto  numeric(12,2);
+  v_motivo text := nullif(btrim(coalesce(perdonar_deuda.motivo, '')), '');
+begin
+  if not public.es_dueno() then
+    raise exception 'Solo el dueño puede perdonar una deuda.';
+  end if;
+  select * into v_cli from public.clientes c where c.id = perdonar_deuda.cliente_id for update;
+  if not found then
+    raise exception 'El cliente no existe.';
+  end if;
+  if v_motivo is not null and length(v_motivo) > 200 then
+    raise exception 'El motivo es demasiado largo (máximo 200 caracteres).';
+  end if;
+  v_saldo := public._saldo_cliente(v_cli.id);
+  if v_saldo <= 0 then
+    raise exception 'La cuenta de % no tiene deuda para perdonar.', v_cli.nombre;
+  end if;
+  v_monto := coalesce(round(perdonar_deuda.monto, 2), v_saldo);
+  if v_monto <= 0 then
+    raise exception 'El monto tiene que ser mayor a 0.';
+  end if;
+  if v_monto > v_saldo then
+    raise exception 'El monto (%) es mayor a lo que debe (%).', public._pesos(v_monto), public._pesos(v_saldo);
+  end if;
+
+  insert into public.cuenta_perdones (cliente_id, monto, motivo)
+  values (v_cli.id, v_monto, v_motivo);
+  perform public._registrar('cliente', 'Perdonó una deuda', v_cli.nombre || coalesce(' · ' || v_motivo, ''), v_monto);
+
+  if perdonar_deuda.dar_de_baja and v_cli.activo then
+    update public.clientes c set activo = false where c.id = v_cli.id;
+  end if;
+
+  return jsonb_build_object('saldo', public._saldo_cliente(v_cli.id), 'perdonado', v_monto);
 end;
 $$;
 
@@ -2545,8 +2614,9 @@ as
 select c.id, c.nombre, c.telefono, c.documento, c.notas, c.limite_credito, c.activo, c.created_at,
        coalesce(s.cargado, 0) as total_cargado,
        coalesce(s.pagado, 0)  as total_pagado,
-       coalesce(s.cargado, 0) - coalesce(s.pagado, 0) as saldo,
-       s.ultimo_movimiento
+       coalesce(d.perdonado, 0) as total_perdonado,
+       coalesce(s.cargado, 0) - coalesce(s.pagado, 0) - coalesce(d.perdonado, 0) as saldo,
+       nullif(greatest(coalesce(s.ultimo_movimiento, '-infinity'), coalesce(d.ultimo, '-infinity')), '-infinity') as ultimo_movimiento
   from public.clientes c
   left join (
     select p.cliente_id,
@@ -2556,7 +2626,12 @@ select c.id, c.nombre, c.telefono, c.documento, c.notas, c.limite_credito, c.act
       from public.pagos p
      where p.cliente_id is not null
      group by p.cliente_id
-  ) s on s.cliente_id = c.id;
+  ) s on s.cliente_id = c.id
+  left join (
+    select x.cliente_id, sum(x.monto) as perdonado, max(x.created_at) as ultimo
+      from public.cuenta_perdones x
+     group by x.cliente_id
+  ) d on d.cliente_id = c.id;
 
 -- Permisos de ejecución: por defecto Postgres deja ejecutar a todos.
 revoke execute on function public._agregar_items(uuid, jsonb, boolean) from public, anon, authenticated;
@@ -2707,6 +2782,19 @@ create policy "gastos_dueno" on public.gastos
 drop policy if exists "gastos_empleado_ve_caja" on public.gastos;
 create policy "gastos_empleado_ve_caja" on public.gastos
   for select to authenticated using (caja_id is not null and public.es_admin());
+
+-- cuenta_perdones: las ve el admin; se crean solo con perdonar_deuda (dueño)
+alter table public.cuenta_perdones enable row level security;
+revoke all on public.cuenta_perdones from anon;
+-- Se crean solo con perdonar_deuda; nadie las cambia ni las borra a mano
+revoke insert, update, delete on public.cuenta_perdones from authenticated;
+drop policy if exists "cuenta_perdones_admin_ve" on public.cuenta_perdones;
+create policy "cuenta_perdones_admin_ve" on public.cuenta_perdones
+  for select to authenticated using (public.es_admin());
+
+revoke all on public.clientes_saldos from anon;
+revoke execute on function public.perdonar_deuda(uuid, numeric, text, boolean) from public, anon;
+grant execute on function public.perdonar_deuda(uuid, numeric, text, boolean) to authenticated;
 
 -- admins: cada usuario puede ver solamente su propio registro
 drop policy if exists "admins_ver_propio" on public.admins;

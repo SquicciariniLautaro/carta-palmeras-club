@@ -232,6 +232,16 @@ Corré `supabase/actualizacion-2026-11-19-cuentas-cancha-regalos.sql` (SQL Edito
 
 Al final muestra cada categoría del mediodía con su cantidad de platos, el precio más bajo y el más alto.
 
+
+## Actualización del 17/12/2026: perdonar deudas, vendido por producto y arqueo
+
+Corré `supabase/actualizacion-2026-12-17-perdones-y-arqueo.sql` (SQL Editor → New query → pegar todo → Run), **después** de las anteriores. No borra datos y se puede volver a correr. Agrega:
+
+- **Perdonar deuda (solo el dueño):** en Cuentas corrientes → Ver cuenta → "Perdonar deuda". Deja la cuenta en cero (o baja una parte) sin inventar un pago: no entra plata a la caja. Queda en el estado de cuenta, en Actividad y en Finanzas ("Deudas perdonadas", que se restan de la ganancia). Opcional: dar de baja la cuenta para que salga de la lista de activos.
+- **Arqueo de caja:** el desglose Venta noche / Venta mediodía / Cancha suma lo cobrado en ese arqueo. Antes, un turno señado en un arqueo y cobrado en otro aparecía entero en los dos. Corrige también los arqueos ya cerrados (solo esas tres líneas).
+
+La sección nueva **Vendido por producto** (solo el dueño) no necesita SQL: suma por producto y por categoría las unidades vendidas, las regaladas y lo facturado, con período y turno. También está en el Excel para el contador (hojas Vendido por producto y Vendido por categoría).
+
 ## Si algo no anda
 
 | Qué ves | Qué pasa | Cómo se arregla |

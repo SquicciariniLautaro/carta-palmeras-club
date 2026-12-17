@@ -32,7 +32,8 @@ src/
                            MenuDia, ListaComidas, FormComida, OpcionesComida, SubirImagen, Categorias,
                            Horarios, Caja, CuentasCorrientes, Gastos, Finanzas, ConfigImpresora,
                            CajaProvider, EstadoPedido, GraficoVentas, ventasUtils, pagosUtils,
-                           CuentasAbiertas, SumarACuenta, CobrarTurno, canchaUtils
+                           CuentasAbiertas, SumarACuenta, CobrarTurno, canchaUtils,
+                           VendidoPorProducto, productosUtils
   components/ui/           Logo, Modal, Confirmar, Cargando, Iconos
 ```
 
