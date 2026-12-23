@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import { supabase, mensajeDeError } from "../../lib/supabase";
-import { cantidad, formatearFechaHora } from "../../lib/formato";
+import { cantidad, formatearFechaHora, formatearPrecio } from "../../lib/formato";
 import { descargarExcel } from "../../lib/excel";
 import { nombreUsuario, useRol } from "../../hooks/useRol";
+import { useCaja } from "../../hooks/useCaja";
 import { IconoBasura, IconoEditar, IconoExcel, IconoMas } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
 import Modal from "../ui/Modal";
@@ -27,12 +28,26 @@ function Insignia({ comida }) {
   );
 }
 
-// Entra mercadería: varias líneas (producto + cantidad) y una nota (proveedor, remito)
+const PAGOS_COMPRA = [
+  ["caja", "Con la plata de la caja"],
+  ["efectivo", "Efectivo (de tu bolsillo)"],
+  ["transferencia", "Transferencia"],
+  ["tarjeta", "Tarjeta"],
+  ["pendiente", "Falta pagar"],
+  ["", "No anotarlo en Gastos"],
+];
+
+// Entra mercadería: varias líneas (producto + cantidad) y una nota (proveedor, remito).
+// El dueño además pone lo que pagó: de ahí sale el costo de cada bebida y el gasto.
 function CargarMercaderia({ productos, inicial, onCerrar, onCargada }) {
-  const [lineas, setLineas] = useState(() => [{ comidaId: inicial ?? "", cantidad: "" }]);
+  const { esDueno } = useRol();
+  const { caja, recargar: recargarCaja } = useCaja();
+  const [lineas, setLineas] = useState(() => [{ comidaId: inicial ?? "", cantidad: "", total: "" }]);
+  const [pago, setPago] = useState(caja ? "caja" : "transferencia");
   const [nota, setNota] = useState("");
   const [guardando, setGuardando] = useState(false);
   const setLinea = (i, cambios) => setLineas((prev) => prev.map((l, j) => (j === i ? { ...l, ...cambios } : l)));
+  const pagado = lineas.reduce((acc, l) => acc + (Number(l.total) || 0), 0);
 
   async function guardar(e) {
     e.preventDefault();
@@ -41,24 +56,35 @@ function CargarMercaderia({ productos, inicial, onCerrar, onCargada }) {
     if (items.some((l) => !l.comidaId || !(Number.isInteger(Number(l.cantidad)) && Number(l.cantidad) > 0))) {
       return toast.error("Elegí el producto y poné una cantidad entera en cada línea.");
     }
+    if (items.some((l) => l.total !== "" && !(Number(l.total) > 0))) return toast.error("Lo que pagaste tiene que ser mayor a 0 (o dejalo vacío).");
     setGuardando(true);
-    const { error } = await supabase.rpc("cargar_mercaderia", {
-      items: items.map((l) => ({ comida_id: l.comidaId, cantidad: Number(l.cantidad) })),
-      nota: nota.trim() || null,
-    });
+    const { error } =
+      pagado > 0
+        ? await supabase.rpc("registrar_compra", {
+            items: items.map((l) => ({ comida_id: l.comidaId, cantidad: Number(l.cantidad), total: l.total === "" ? null : Number(l.total) })),
+            nota: nota.trim() || null,
+            pago: pago || null,
+          })
+        : await supabase.rpc("cargar_mercaderia", {
+            items: items.map((l) => ({ comida_id: l.comidaId, cantidad: Number(l.cantidad) })),
+            nota: nota.trim() || null,
+          });
     setGuardando(false);
     if (error) return toast.error(mensajeDeError(error, "No se pudo cargar la mercadería."));
+    if (pagado > 0 && pago === "caja") recargarCaja();
     toast.success(items.length === 1 ? "Mercadería cargada" : `Mercadería cargada: ${items.length} productos`);
     onCargada();
   }
 
   return (
     <form onSubmit={guardar} className="space-y-4" noValidate>
-      <p className="text-sm text-tinta-suave">Lo que cargues se suma al stock que ya hay.</p>
+      <p className="text-sm text-tinta-suave">
+        Lo que cargues se suma al stock que ya hay.{esDueno && " Con lo que pagaste se calcula cuánto te cuesta cada unidad."}
+      </p>
       <ul className="space-y-2">
         {lineas.map((l, i) => (
-          <li key={i} className="grid grid-cols-[1fr_96px_auto] items-center gap-2">
-            <select className="campo" value={l.comidaId} onChange={(e) => setLinea(i, { comidaId: e.target.value })} aria-label="Producto">
+          <li key={i} className={`grid items-center gap-2 ${esDueno ? "grid-cols-[1fr_1fr_auto] sm:grid-cols-[minmax(0,1fr)_72px_112px_auto]" : "grid-cols-[minmax(0,1fr)_96px_auto]"}`}>
+            <select className={`campo ${esDueno ? "col-span-full sm:col-span-1" : ""}`} value={l.comidaId} onChange={(e) => setLinea(i, { comidaId: e.target.value })} aria-label="Producto">
               <option value="">Elegí el producto…</option>
               {productos.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -77,6 +103,19 @@ function CargarMercaderia({ productos, inicial, onCerrar, onCargada }) {
               onChange={(e) => setLinea(i, { cantidad: e.target.value })}
               aria-label="Cantidad que entró"
             />
+            {esDueno && (
+              <input
+                type="number"
+                min="0"
+                step="any"
+                inputMode="decimal"
+                className="campo cifras"
+                placeholder="$ total"
+                value={l.total}
+                onChange={(e) => setLinea(i, { total: e.target.value })}
+                aria-label="Cuánto pagaste en total"
+              />
+            )}
             <button
               type="button"
               className="rounded p-2 text-tinta-suave hover:bg-borde hover:text-rojo disabled:opacity-30"
@@ -86,16 +125,33 @@ function CargarMercaderia({ productos, inicial, onCerrar, onCargada }) {
             >
               <IconoBasura className="size-4" />
             </button>
+            {Number(l.total) > 0 && Number(l.cantidad) > 0 && (
+              <p className="cifras col-span-full -mt-1 pl-3 text-xs text-tinta-suave">Te sale {formatearPrecio(Number(l.total) / Number(l.cantidad))} cada uno</p>
+            )}
           </li>
         ))}
       </ul>
-      <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={() => setLineas((prev) => [...prev, { comidaId: "", cantidad: "" }])}>
+      <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={() => setLineas((prev) => [...prev, { comidaId: "", cantidad: "", total: "" }])}>
         <IconoMas className="size-4" /> Otro producto
       </button>
       <label className="block">
         <span className="etiqueta">Nota (opcional)</span>
         <input className="campo" maxLength={200} placeholder="Ej.: proveedor, número de remito" value={nota} onChange={(e) => setNota(e.target.value)} />
       </label>
+      {pagado > 0 && (
+        <label className="block">
+          <span className="etiqueta">
+            Total {formatearPrecio(pagado)}. ¿Cómo lo pagaste? Queda anotado en Gastos
+          </span>
+          <select className="campo" value={pago} onChange={(e) => setPago(e.target.value)}>
+            {PAGOS_COMPRA.filter(([id]) => id !== "caja" || caja).map(([id, nombre]) => (
+              <option key={id} value={id}>
+                {nombre}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <div className="flex justify-end gap-2 border-t border-borde pt-4">
         <button type="button" className="boton-secundario" onClick={onCerrar} disabled={guardando}>
           Cancelar
@@ -276,7 +332,7 @@ export default function Stock({ turno, comidas, categorias, cargando, actualizac
         </p>
       )}
 
-      <ul className="grid gap-2 md:grid-cols-2">
+      <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
         {productos.map((c) => (
           <li key={c.id} className={`tarjeta flex items-center justify-between gap-3 p-3 ${c.activo ? "" : "opacity-60"}`}>
             <div className="min-w-0">

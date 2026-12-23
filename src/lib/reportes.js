@@ -1,5 +1,6 @@
 // Hojas de Excel para el contador. Cada función recibe los datos tal como
 // vienen de la base y devuelve una hoja para descargarExcel().
+import { AREAS } from "./rentabilidad";
 import { METODOS_PAGO, TURNOS, nombreEstado, unidadesDeVenta } from "../components/admin/ventasUtils";
 
 const turno = (t) => TURNOS[t]?.corto ?? t ?? "";
@@ -89,6 +90,7 @@ export function hojaGastos(gastos, subtitulo) {
       { titulo: "Fecha", clave: "fecha", tipo: "fecha", ancho: 12 },
       { titulo: "Categoría", clave: "categoria", ancho: 26 },
       { titulo: "Tipo", valor: (g) => (g.tipo === "fijo" ? "Fijo" : "Variable"), ancho: 10 },
+      { titulo: "Área", valor: (g) => AREAS.find((a) => a.id === g.area)?.nombre ?? "General", ancho: 16 },
       { titulo: "Descripción", clave: "descripcion", ancho: 34, ajustar: true },
       { titulo: "Proveedor", clave: "proveedor", ancho: 22 },
       { titulo: "Comprobante", clave: "comprobante", ancho: 16 },

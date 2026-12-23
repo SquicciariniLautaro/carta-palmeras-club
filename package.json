@@ -8,6 +8,7 @@
     "build": "eslint . --max-warnings 0 && vite build",
     "lint": "eslint . --max-warnings 0",
     "preview": "vite preview",
+    "probar": "node pruebas/calculos.mjs",
     "probar-base": "node pruebas/base/correr.mjs"
   },
   "dependencies": {

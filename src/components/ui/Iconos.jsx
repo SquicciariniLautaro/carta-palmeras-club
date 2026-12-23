@@ -180,6 +180,13 @@ export const IconoGrafico = (p) => (
     <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
   </Svg>
 );
+export const IconoRentabilidad = (p) => (
+  <Svg {...p}>
+    <circle cx="7.5" cy="7.5" r="2.5" />
+    <circle cx="16.5" cy="16.5" r="2.5" />
+    <path d="M19 5L5 19" />
+  </Svg>
+);
 export const IconoRecibo = (p) => (
   <Svg {...p}>
     <path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z" />

@@ -14,6 +14,7 @@ Casi no hay backend propio: el navegador habla directo con Supabase usando la cl
 supabase/schema.sql        tablas, funciones RPC, RLS, bucket y políticas de Storage (base nueva)
 supabase/actualizacion-*   cambios para correr en una base que ya está andando (ver GUIA-SUPABASE.md)
 api/cloudinary.js          función de Vercel: firma subidas y borra fotos en Cloudinary
+pruebas/calculos.mjs       npm run probar: las cuentas de la rentabilidad
 pruebas/base/              npm run probar-base: el SQL en un Postgres de mentira (PGlite)
 vercel.json                reescritura SPA, cabeceras de seguridad y caché
 src/
@@ -22,8 +23,9 @@ src/
   index.css                Tailwind + colores de marca en @theme
   config.js                nombre, WhatsApp, Instagram y límites
   lib/                     supabase.js, formato.js, whatsapp.js, imagenes.js, opciones.js, opcionesForm.js,
-                           impresion.js (ticketera), excel.js y reportes.js (planillas), mensajesCliente.js
-  hooks/                   useSesion.js, useRol.js, useCarrito.js, usePedidosEnVivo.js, useCaja.js
+                           impresion.js (ticketera), excel.js y reportes.js (planillas), mensajesCliente.js,
+                           rentabilidad.js (cuentas de costos y ganancia, sin base ni pantalla)
+  hooks/                   useSesion.js, useRol.js, useCarrito.js, usePedidosEnVivo.js, useCaja.js, usePeriodo.js
   pages/                   Catalogo.jsx, Admin.jsx
   components/catalogo/     Navbar, Filtros, TarjetaProducto, DetalleProducto, Carrito,
                            CarritoProvider, ControlCantidad, Precio, BotonFlotante, Footer, Preloader
@@ -31,6 +33,7 @@ src/
                            DetalleVenta, EditarVenta, VentaLocal, CobrarVenta, FormPagos, AvisoCliente,
                            MenuDia, ListaComidas, FormComida, OpcionesComida, SubirImagen, Categorias,
                            Horarios, Caja, CuentasCorrientes, Gastos, Finanzas, ConfigImpresora,
+                           Rentabilidad (RentabilidadResumen, CostoPlatos, Insumos, CostosFijos, ControlStock), SelectorPeriodo,
                            CajaProvider, EstadoPedido, GraficoVentas, ventasUtils, pagosUtils
   components/ui/           Logo, Modal, Confirmar, Cargando, Iconos
 ```
@@ -79,6 +82,7 @@ CLOUDINARY_API_SECRET=xxxxxxxx
 npm install
 npm run dev       # http://localhost:5173  (panel en /admin)
 npm run build     # corre ESLint (0 advertencias) y genera dist/
+npm run probar    # prueba las cuentas de la rentabilidad
 npm run probar-base  # prueba el SQL en un Postgres de mentira (PGlite): instalación, actualizaciones y reglas del negocio
 npm run preview   # sirve dist/ para probar el build
 ```
