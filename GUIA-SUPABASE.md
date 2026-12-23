@@ -180,7 +180,7 @@ El panel tiene dos tipos de usuario. El empleado hace lo del turno; lo que toca 
 | Reservar, señar y cobrar turnos de la cancha; anotar y liberar turnos fijos | Fijar el precio por hora de la cancha (el empleado cobra ese) y cerrar un turno "no vino" con la seña |
 | Cargar la mercadería que entra y marcar si hay o no hay un producto | Ajustar el stock (corregir el conteo) |
 | Crear cuentas corrientes y cobrarlas | Cambiar el límite de crédito o dar de baja una cuenta |
-| | Gastos y costos, Finanzas y el registro de **Actividad** |
+| | Gastos y costos, Finanzas, Rentabilidad y el registro de **Actividad** |
 
 No es solo que no ve los botones: la base rechaza esas acciones aunque alguien las intente por otro lado. En la Caja el empleado ve los gastos que se pagaron con la plata de la caja (para que el arqueo cierre), pero no los demás.
 
@@ -242,6 +242,24 @@ Corré `supabase/actualizacion-2026-12-17-perdones-y-arqueo.sql` (SQL Editor →
 
 La sección nueva **Vendido por producto** (solo el dueño) no necesita SQL: suma por producto y por categoría las unidades vendidas, las regaladas y lo facturado, con período y turno. También está en el Excel para el contador (hojas Vendido por producto y Vendido por categoría).
 
+## Actualización del 22/12/2026: rentabilidad
+
+Corré `supabase/actualizacion-2026-12-22-rentabilidad.sql` (SQL Editor → New query → pegar todo → Run) **antes de publicar el código nuevo**: si se publica primero, no se van a poder guardar gastos ni abrir Rentabilidad. No borra nada y se puede volver a correr. Al final muestra 7 tablas (todas en 0 la primera vez).
+
+Agrega la pestaña **Rentabilidad**, que ve solo el dueño, y "de qué parte del negocio es" en cada gasto. Los gastos que ya estaban se acomodan solos: Bebidas al kiosco; mercadería, descartables y delivery a la cocina; el resto queda como General.
+
+Para que los números sirvan hay que cargar, en este orden:
+
+1. **Costos fijos:** personal (valor de la hora y horas por semana), alquiler, luz, gas, el sueldo del dueño y las cosas que duran (pelotas, red, caucho: cuánto salen y cuántos meses duran).
+2. **Control de stock → Contar stock:** contar todas las bebidas y golosinas. Ese es el stock inicial.
+3. **Costo de las bebidas:** en Stock → Cargar mercadería, el dueño pone cuánto pagó en total. Si la cargó un empleado, aparece en Control de stock para ponerle el precio.
+4. **Precios de insumos** y después **Costo de los platos:** la receta de cada uno, con gramos. Mientras no haya receta se puede poner un costo a ojo.
+5. **Valores para la cuenta** (arriba en Costo de los platos): hora de cocina, gas por hora, delivery de día y de noche.
+
+Cada semana: cargar las compras, contar el stock el mismo día y mirar "Cuánto gano" → Semana anterior.
+
+Los productos vendidos antes de cargar los costos usan el costo de hoy. Desde que se cargan, cada venta guarda el costo que tenía en ese momento: si después aumenta la carne, la ganancia de los meses anteriores no cambia.
+
 ## Si algo no anda
 
 | Qué ves | Qué pasa | Cómo se arregla |
@@ -251,6 +269,7 @@ La sección nueva **Vendido por producto** (solo el dueño) no necesita SQL: sum
 | Entrás a `/admin` y dice "No tenés permisos" | Falta el Paso 5 | Corré el `insert into public.admins` con el correo correcto |
 | "Correo o contraseña incorrectos" | Usuario o clave mal | Authentication → Users: restablecé la contraseña |
 | Al subir una foto dice "No tenés permisos" | El usuario no es administrador | Paso 5 |
+| Rentabilidad dice "Falta correr la actualización de la base" o no se puede guardar un gasto | No se corrió la actualización del 22/12/2026 | Corré `supabase/actualizacion-2026-12-22-rentabilidad.sql` |
 | Pedido enviado pero no aparece en Ventas | Mirá el filtro de fechas y de estado | Probá **Últimos 30 días** y estado **Todos** |
 
 ## Cosas que conviene saber

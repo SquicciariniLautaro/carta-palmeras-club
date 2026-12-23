@@ -4,6 +4,7 @@ import { supabase, mensajeDeError } from "../../lib/supabase";
 import { cantidad, fechaInput, formatearFecha, formatearPesos, formatearPorcentaje } from "../../lib/formato";
 import { descargarExcel } from "../../lib/excel";
 import { hojaGastos } from "../../lib/reportes";
+import { AREAS } from "../../lib/rentabilidad";
 import { useCaja } from "../../hooks/useCaja";
 import { IconoAlerta, IconoBasura, IconoCheck, IconoEditar, IconoExcel, IconoMas } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
@@ -11,24 +12,31 @@ import Confirmar from "../ui/Confirmar";
 import Modal from "../ui/Modal";
 import { RANGOS_MES, calcularRango, hoyInput, sufijoArchivo, textoPeriodo } from "./ventasUtils";
 
-// Categorías contables de gastos de un local gastronómico (con su tipo habitual)
+// Categorías contables de gastos de un local gastronómico (con su tipo habitual
+// y de qué parte del negocio son; sin área = general). Las tres primeras son
+// mercadería: en Rentabilidad no se restan, porque se resta lo que se vendió
+// (la base usa estos mismos nombres en datos_rentabilidad).
 const CATEGORIAS = [
-  { nombre: "Mercadería e insumos", tipo: "variable" },
-  { nombre: "Bebidas", tipo: "variable" },
-  { nombre: "Descartables y packaging", tipo: "variable" },
+  { nombre: "Mercadería e insumos", tipo: "variable", area: "cocina" },
+  { nombre: "Bebidas", tipo: "variable", area: "kiosco" },
+  { nombre: "Descartables y packaging", tipo: "variable", area: "cocina" },
   { nombre: "Limpieza", tipo: "variable" },
   { nombre: "Sueldos y cargas sociales", tipo: "fijo" },
   { nombre: "Alquiler", tipo: "fijo" },
   { nombre: "Servicios (luz, gas, agua, internet)", tipo: "fijo" },
   { nombre: "Impuestos y tasas", tipo: "fijo" },
   { nombre: "Honorarios (contador, otros)", tipo: "fijo" },
-  { nombre: "Delivery y transporte", tipo: "variable" },
+  { nombre: "Delivery y transporte", tipo: "variable", area: "cocina" },
+  { nombre: "Elementos de la cancha (pelotas, red, caucho)", tipo: "variable", area: "cancha" },
+  { nombre: "Elementos de cocina", tipo: "variable", area: "cocina" },
   { nombre: "Mantenimiento y reparaciones", tipo: "variable" },
   { nombre: "Equipamiento", tipo: "variable" },
   { nombre: "Publicidad", tipo: "variable" },
   { nombre: "Comisiones bancarias", tipo: "variable" },
   { nombre: "Otros", tipo: "variable" },
 ];
+
+const AREAS_GASTO = [...AREAS, { id: "general", nombre: "General (de todo el negocio)" }];
 
 const METODOS_GASTO = { efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta" };
 
@@ -38,6 +46,7 @@ function FormGasto({ gasto, onCerrar, onGuardado }) {
     fecha: gasto?.fecha ?? hoyInput(),
     categoria: gasto?.categoria ?? CATEGORIAS[0].nombre,
     tipo: gasto?.tipo ?? CATEGORIAS[0].tipo,
+    area: gasto ? (gasto.area ?? "general") : CATEGORIAS[0].area,
     descripcion: gasto?.descripcion ?? "",
     proveedor: gasto?.proveedor ?? "",
     comprobante: gasto?.comprobante ?? "",
@@ -49,7 +58,7 @@ function FormGasto({ gasto, onCerrar, onGuardado }) {
   }));
   const [guardando, setGuardando] = useState(false);
   const cambiar = (campo) => (e) => setV((x) => ({ ...x, [campo]: e.target.value }));
-  const categoriasConActual = CATEGORIAS.some((c) => c.nombre === v.categoria) ? CATEGORIAS : [...CATEGORIAS, { nombre: v.categoria, tipo: v.tipo }];
+  const categoriasConActual = CATEGORIAS.some((c) => c.nombre === v.categoria) ? CATEGORIAS : [...CATEGORIAS, { nombre: v.categoria, tipo: v.tipo, area: v.area }];
   const puedeCaja = v.estado === "pagado" && v.metodo === "efectivo" && (caja || gasto?.caja_id);
 
   async function guardar(e) {
@@ -61,6 +70,7 @@ function FormGasto({ gasto, onCerrar, onGuardado }) {
       fecha: v.fecha,
       categoria: v.categoria,
       tipo: v.tipo,
+      area: v.area,
       descripcion: v.descripcion.trim(),
       proveedor: v.proveedor.trim() || null,
       comprobante: v.comprobante.trim() || null,
@@ -98,7 +108,7 @@ function FormGasto({ gasto, onCerrar, onGuardado }) {
             value={v.categoria}
             onChange={(e) => {
               const c = categoriasConActual.find((x) => x.nombre === e.target.value);
-              setV((x) => ({ ...x, categoria: e.target.value, tipo: c?.tipo ?? x.tipo }));
+              setV((x) => ({ ...x, categoria: e.target.value, tipo: c?.tipo ?? x.tipo, area: c?.area ?? "general" }));
             }}
           >
             {categoriasConActual.map((c) => (
@@ -116,6 +126,17 @@ function FormGasto({ gasto, onCerrar, onGuardado }) {
           </select>
         </label>
       </div>
+      <label className="block">
+        <span className="etiqueta">De qué parte del negocio es</span>
+        <select className="campo" value={v.area} onChange={cambiar("area")}>
+          {AREAS_GASTO.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.nombre}
+            </option>
+          ))}
+        </select>
+        {v.tipo === "fijo" && <span className="mt-1 block text-xs text-tinta-suave">Los fijos cuentan en Finanzas. En Rentabilidad se usan los de la lista Costos fijos.</span>}
+      </label>
       <label className="block">
         <span className="etiqueta">Descripción *</span>
         <input className="campo" maxLength={200} placeholder="Ej.: 20 kg de carne picada" value={v.descripcion} onChange={cambiar("descripcion")} />

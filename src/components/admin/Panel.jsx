@@ -20,6 +20,7 @@ import {
   IconoLuna,
   IconoPelota,
   IconoReloj,
+  IconoRentabilidad,
   IconoSol,
   IconoVaso,
 } from "../ui/Iconos";
@@ -29,6 +30,7 @@ import Caja from "./Caja";
 import CuentasCorrientes from "./CuentasCorrientes";
 import Gastos from "./Gastos";
 import Finanzas from "./Finanzas";
+import Rentabilidad from "./Rentabilidad";
 import ConfigImpresora from "./ConfigImpresora";
 import Cancha from "./Cancha";
 import CuentasAbiertas from "./CuentasAbiertas";
@@ -47,6 +49,7 @@ const SECCIONES = [
   { id: "gastos", nombre: "Gastos y costos", Icono: IconoBilletera, soloDueno: true },
   { id: "finanzas", nombre: "Finanzas", Icono: IconoGrafico, soloDueno: true },
   { id: "productos", nombre: "Vendido por producto", Icono: IconoBolsa, soloDueno: true },
+  { id: "rentabilidad", nombre: "Rentabilidad", Icono: IconoRentabilidad, soloDueno: true },
   { id: "actividad", nombre: "Actividad", Icono: IconoReloj, soloDueno: true },
 ];
 
@@ -382,6 +385,8 @@ function PanelContenido({ sesion, rol }) {
           <Finanzas comidas={datos.comidas} categorias={datos.categorias} />
         ) : seccion === "productos" && esDueno ? (
           <VendidoPorProducto comidas={datos.comidas} categorias={datos.categorias} />
+        ) : seccion === "rentabilidad" && esDueno ? (
+          <Rentabilidad comidas={datos.comidas} categorias={datos.categorias} onCambioStock={recargar} />
         ) : seccion === "actividad" && esDueno ? (
           <Actividad />
         ) : null}

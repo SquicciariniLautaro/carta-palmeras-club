@@ -160,6 +160,15 @@ export const RANGOS_MES = [
   { id: "personalizado", nombre: "Personalizado" },
 ];
 
+// Para la rentabilidad: por semana (de lunes a domingo) o por mes
+export const RANGOS_SEMANA = [
+  { id: "semana", nombre: "Esta semana" },
+  { id: "semana_anterior", nombre: "Semana anterior" },
+  { id: "mes", nombre: "Este mes" },
+  { id: "mes_anterior", nombre: "Mes anterior" },
+  { id: "personalizado", nombre: "Personalizado" },
+];
+
 function inicioDelDia(fecha) {
   const d = new Date(fecha);
   d.setHours(0, 0, 0, 0);
@@ -183,6 +192,14 @@ export function calcularRango(rango, desdeTexto, hastaTexto) {
     const desde = new Date(hoy);
     desde.setDate(desde.getDate() - (Number(rango) - 1));
     return { desde, hasta: manana };
+  }
+  if (rango === "semana" || rango === "semana_anterior") {
+    const lunes = new Date(hoy);
+    lunes.setDate(lunes.getDate() - ((lunes.getDay() + 6) % 7));
+    if (rango === "semana") return { desde: lunes, hasta: manana };
+    const anterior = new Date(lunes);
+    anterior.setDate(anterior.getDate() - 7);
+    return { desde: anterior, hasta: lunes };
   }
   if (rango === "mes") return { desde: new Date(hoy.getFullYear(), hoy.getMonth(), 1), hasta: manana };
   if (rango === "mes_anterior") {
