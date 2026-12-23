@@ -109,12 +109,12 @@ await prueba("en el local se puede vender de más (queda negativo)", async () =>
 
 // ---------------------------------------------------------------------------
 console.log("\nPermisos del empleado en productos y ventas");
-await rechaza("no cambia precios", () => como(EMPLEADO, () => q("update comidas set precio = 1 where id = $1", [COCA])), "solo el dueño");
+await prueba("sí cambia precios (y queda en la actividad)", () => como(EMPLEADO, () => q("update comidas set precio = 3100 where id = $1", [COCA])));
 await prueba("sí marca que no hay", () => como(EMPLEADO, () => q("update comidas set activo = false where id = $1", [BURGUER])));
 await prueba("…y vuelve a marcar que hay", () => como(EMPLEADO, () => q("update comidas set activo = true where id = $1", [BURGUER])));
-await rechaza("no crea productos", () =>
-  como(EMPLEADO, () => q("insert into comidas (nombre, precio, categoria_id) select 'X', 10, categoria_id from comidas where id = $1", [COCA])), "solo el dueño");
-await rechaza("no borra productos", () => como(EMPLEADO, () => q("delete from comidas where id = $1", [COCA])), "solo el dueño");
+await prueba("sí crea productos", () =>
+  como(EMPLEADO, () => q("insert into comidas (nombre, precio, categoria_id) select 'Producto del empleado', 10, categoria_id from comidas where id = $1", [COCA])));
+await rechaza("no borra productos", () => como(EMPLEADO, () => q("delete from comidas where nombre = 'Producto del empleado'")), "solo el dueño");
 await rechaza("no toca categorías", () => como(EMPLEADO, () => q("update categorias set nombre = 'X' where nombre = 'Bebidas'")), "solo el dueño");
 await rechaza("no toca horarios", () => como(EMPLEADO, () => q("update horarios set abierto = false")), "solo el dueño");
 await rechaza("no arma el menú del día", () =>
@@ -174,6 +174,15 @@ await prueba("el empleado reserva al precio del dueño (1 h 30 = $45.000)", asyn
 });
 await rechaza("se pisa con otro turno", () => reservar(EMPLEADO, "2030-01-10", "21:00", 60, 30000), "ya está reservada");
 await prueba("el dueño puede hacer un precio especial", () => reservar(DUENO, "2030-01-10", "22:00", 60, 20000, "Amigos del club"));
+// Los de las 00:00 se guardan con la fecha real (el día siguiente) y se ven en la grilla de la noche anterior
+await prueba("turno de las 00:00 después del de las 23:00", async () => {
+  await reservar(EMPLEADO, "2030-01-22", "23:00", 60, 30000, "Los de las 23");
+  await reservar(EMPLEADO, "2030-01-23", "00:00", 60, 30000, "Los de las 00");
+});
+await rechaza("el de las 00:00 se pisa con uno de las 23:00 que dura 2 h", async () => {
+  await reservar(EMPLEADO, "2030-01-20", "23:00", 120, 60000, "Largo");
+  await reservar(EMPLEADO, "2030-01-21", "00:00", 60, 30000, "Pisado");
+}, "ya está reservada");
 await rechaza("la seña no puede ser todo", () =>
   como(EMPLEADO, () => q("select senar_turno_cancha($1, 45000, 'efectivo')", [turno])), "menor que lo que falta");
 await prueba("el empleado cobra una seña de $10.000", async () => {
@@ -275,28 +284,195 @@ await prueba("el dueño ve quién hizo cada cosa", async () => {
 });
 
 // ---------------------------------------------------------------------------
-console.log("\nPlatos del mediodía sin precio");
+console.log("\nPlatos del mediodía");
 const POLLO_LIMON = await id("Pollo al limón");
-await prueba("se cargan los 44 platos en 5 categorías, sin precio y no disponibles", async () => {
-  const filas = await q(`select c.nombre, count(*)::int as n, bool_and(m.precio is null and not m.activo and m.turno = 'mediodia') as ok
+await prueba("los 44 platos en 5 categorías quedan a $ 7.500 y disponibles", async () => {
+  const filas = await q(`select c.nombre, count(*)::int as n, bool_and(m.precio = 7500 and m.activo and m.turno = 'mediodia') as ok
                            from comidas m join categorias c on c.id = m.categoria_id
-                          where c.turno = 'mediodia' group by c.nombre`);
+                          where c.turno = 'mediodia' and not c.controla_stock group by c.nombre`);
   const por = Object.fromEntries(filas.map((f) => [f.nombre, f.n]));
   igual(J(por), J({ ...por, Pollo: 10, Carnes: 12, "Guisos y estofados": 5, Pastas: 9, "Al horno y rellenos": 8 }), "platos por categoría");
-  igual(filas.every((f) => f.ok), true, "sin precio y no disponibles");
+  igual(filas.every((f) => f.ok), true, "a $ 7.500 y disponibles");
 });
-await prueba("la carga no anota 44 líneas en la actividad", async () => {
-  igual((await uno("select count(*)::int as n from actividad where accion = 'Creó un producto' and detalle in (select nombre from comidas where turno = 'mediodia')")).n, 0, "líneas");
+await prueba("la carga y el cambio de precio no anotan una línea por plato en la actividad", async () => {
+  igual((await uno("select count(*)::int as n from actividad where accion in ('Creó un producto', 'Cambió el precio') and detalle like 'Pollo al limón%'")).n, 0, "líneas");
+  igual((await uno("select count(*)::int as n from actividad where accion = 'Puso $ 7.500 a los platos del mediodía'")).n, 1, "una sola vez");
+});
+await prueba("volver a correr la actualización no pisa los precios", async () => {
+  await como(DUENO, () => q("update comidas set precio = 9000 where id = $1", [POLLO_LIMON]));
+  const archivo = actualizaciones().find((a) => a.includes("cuentas-cancha-regalos"));
+  await db.exec(leerSql(archivo));
+  igual(Number((await uno("select precio from comidas where id = $1", [POLLO_LIMON])).precio), 9000, "precio");
+  igual((await uno("select detalle from actividad where accion = 'Cambió el precio' order by id desc limit 1")).detalle, "Pollo al limón · $ 7500.00 → $ 9000.00", "actividad");
+});
+let SIN_PRECIO;
+await prueba("un plato nuevo se puede cargar sin precio (no disponible)", async () => {
+  SIN_PRECIO = (await como(DUENO, () =>
+    uno("insert into comidas (nombre, precio, activo, categoria_id) select 'Plato a definir', null, false, categoria_id from comidas where id = $1 returning id", [POLLO_LIMON]))).id;
 });
 await rechaza("el empleado no lo puede marcar disponible sin precio", () =>
-  como(EMPLEADO, () => q("update comidas set activo = true where id = $1", [POLLO_LIMON])), "comidas_precio_activo_check");
+  como(EMPLEADO, () => q("update comidas set activo = true where id = $1", [SIN_PRECIO])), "comidas_precio_activo_check");
 await rechaza("no se puede vender sin precio", () =>
-  como(EMPLEADO, () => uno("select registrar_venta_local($1::jsonb, 'mediodia', null, null, null) as r", [J([{ comida_id: POLLO_LIMON, cantidad: 1 }])])), "precio_unitario");
-await prueba("el dueño le pone precio y queda disponible", async () => {
-  await como(DUENO, () => q("update comidas set precio = 9000, activo = true where id = $1", [POLLO_LIMON]));
-  const r = await como(EMPLEADO, () => uno("select registrar_venta_local($1::jsonb, 'mediodia', null, null, null) as r", [J([{ comida_id: POLLO_LIMON, cantidad: 2 }])]));
-  igual(Number((await uno("select total from ventas where id = $1", [r.r.id ?? r.r])).total), 18000, "total");
-  igual((await uno("select detalle from actividad where accion = 'Cambió el precio' order by id desc limit 1")).detalle, "Pollo al limón · sin precio → $ 9000.00", "actividad");
+  como(EMPLEADO, () => uno("select registrar_venta_local($1::jsonb, 'mediodia', null, null, null) as r", [J([{ comida_id: SIN_PRECIO, cantidad: 1 }])])), "precio_unitario");
+
+// ---------------------------------------------------------------------------
+console.log("\nCuentas abiertas (mesas y barra) y regalos");
+const totalDe = async (venta) => Number((await uno("select total from ventas where id = $1", [venta])).total);
+const lineas = (venta) => q("select nombre, cantidad, precio_unitario::float as precio, subtotal::float as subtotal, regalo, precio_lista::float as lista, detalle from venta_items where venta_id = $1 order by nombre, regalo", [venta]);
+let mesa;
+await prueba("una venta en caja sin cobrar queda como cuenta abierta (fuera del tablero)", async () => {
+  mesa = (await como(EMPLEADO, () => uno("select registrar_venta_local($1::jsonb, 'noche', 'Mesa 4', null, null) as r", [J([{ comida_id: COCA, cantidad: 2 }])]))).r;
+  const v = await uno("select es_cuenta, estado from ventas where id = $1", [mesa.id]);
+  igual(`${v.es_cuenta} ${v.estado}`, "true entregado", "cuenta");
+});
+await prueba("sumar a la cuenta junta las líneas iguales y descuenta el stock una vez", async () => {
+  const antes = await stock(COCA);
+  await como(EMPLEADO, () => q("select sumar_a_cuenta($1, $2::jsonb)", [mesa.id, J([{ comida_id: COCA, cantidad: 3 }, { comida_id: BURGUER, cantidad: 1 }])]));
+  igual(await stock(COCA), antes - 3, "stock");
+  const l = await lineas(mesa.id);
+  igual(l.filter((x) => x.nombre === "Coca-Cola 500 ml").map((x) => x.cantidad).join(","), "5", "una sola línea de coca");
+  igual(await totalDe(mesa.id), 5 * 3200 + 7500, "total");
+  igual((await q("select cantidad from stock_movimientos where comida_id = $1 order by id desc limit 1", [COCA]))[0].cantidad, -3, "un solo movimiento");
+});
+await prueba("un regalo va a $ 0, descuenta stock y guarda lo que vale", async () => {
+  const antes = await stock(COCA);
+  await como(EMPLEADO, () => q("select sumar_a_cuenta($1, $2::jsonb)", [mesa.id, J([{ comida_id: COCA, cantidad: 1, regalo: true, aclaracion: "de la casa" }])]));
+  igual(await stock(COCA), antes - 1, "stock");
+  const r = (await lineas(mesa.id)).find((x) => x.regalo);
+  igual(`${r.precio} ${r.subtotal} ${r.lista} ${r.detalle}`, `0 0 3200 Regalo · "de la casa"`, "línea");
+  igual(await totalDe(mesa.id), 5 * 3200 + 7500, "el total no cambia");
+  const a = await uno("select usuario, detalle, monto from actividad where accion = 'Anotó un regalo' order by id desc limit 1");
+  igual(`${a.usuario} ${Number(a.monto)}`, `${EMPLEADO.email} 3200`, "actividad");
+});
+await rechaza("la carta online no puede pedir regalos", () =>
+  anonimo(() => q("select crear_pedido($1::jsonb, 'Ana', null, '3884131570')", [J([{ comida_id: COCA, cantidad: 1, regalo: true }])])), "datos inválidos");
+await prueba("se cobra la cuenta y deja de estar abierta", async () => {
+  await como(EMPLEADO, () => q("select cobrar_venta($1, $2::jsonb)", [mesa.id, J(EFECTIVO)]));
+  igual((await uno("select estado from ventas where id = $1", [mesa.id])).estado, "cerrado", "estado");
+});
+await rechaza("a una cuenta cobrada no se le suma", () =>
+  como(EMPLEADO, () => q("select sumar_a_cuenta($1, $2::jsonb)", [mesa.id, J([{ comida_id: COCA, cantidad: 1 }])])), "ya está cobrada");
+let soloRegalo;
+await prueba("un regalo suelto (sin cuenta) se cierra en $ 0 sin cobro", async () => {
+  soloRegalo = (await como(EMPLEADO, () => uno("select registrar_venta_local($1::jsonb, 'noche', 'Regalo', null, '[]'::jsonb) as r", [J([{ comida_id: COCA, cantidad: 2, regalo: true }])]))).r;
+  igual(`${soloRegalo.estado} ${Number(soloRegalo.total)}`, "cerrado 0", "venta");
+});
+await rechaza("el empleado no borra un regalo ya cerrado", () => como(EMPLEADO, () => q("delete from ventas where id = $1", [soloRegalo.id])), "solo el dueño");
+await rechaza("…ni lo reabre", () => como(EMPLEADO, () => q("update ventas set estado = 'entregado' where id = $1", [soloRegalo.id])), "solo el dueño");
+await rechaza("una cuenta con algo para cobrar no se cierra sin cobro", () =>
+  como(EMPLEADO, () => uno("select registrar_venta_local($1::jsonb, 'noche', null, null, '[]'::jsonb) as r", [J([{ comida_id: COCA, cantidad: 1 }])])), "Indicá cómo se pagó");
+
+// ---------------------------------------------------------------------------
+console.log("\nCancha: consumos en la cuenta del turno");
+let tc;
+const ventaTurno = async (t) => (await uno("select venta_id from cancha_turnos where id = $1", [t])).venta_id;
+await prueba("se suman bebidas y una cerveza de regalo al turno", async () => {
+  tc = await reservar(EMPLEADO, "2030-02-01", "20:00", 60, 30000, "Los del viernes");
+  await como(EMPLEADO, () => q("select sumar_a_turno_cancha($1, $2::jsonb)", [tc, J([{ comida_id: AGUA, cantidad: 4 }, { comida_id: COCA, cantidad: 1, regalo: true, aclaracion: "con el alquiler" }])]));
+  const v = await ventaTurno(tc);
+  igual(await totalDe(v), 30000 + 4 * 2000, "alquiler + consumos");
+  igual((await lineas(v)).map((x) => `${x.cantidad}x ${x.nombre}${x.regalo ? " (regalo)" : ""}`).join(", "),
+    "4x Agua mineral 500 ml, 1x Alquiler de cancha, 1x Coca-Cola 500 ml (regalo)", "cuenta");
+});
+await rechaza("el alquiler no se saca desde la cuenta", async () => {
+  const v = await ventaTurno(tc);
+  const items = await q("select id, cantidad from venta_items where venta_id = $1 and comida_id is not null", [v]);
+  await como(EMPLEADO, () => q("select editar_venta($1, $2::jsonb)", [v, J(items)]));
+}, "alquiler de la cancha");
+await prueba("la seña tiene en cuenta los consumos", async () => {
+  const r = (await como(EMPLEADO, () => uno("select senar_turno_cancha($1, 10000, 'efectivo') as r", [tc]))).r;
+  igual(r.resta, 28000, "resta");
+});
+await rechaza("no se cierra con la seña si tiene consumos", () => como(DUENO, () => q("select cerrar_turno_con_sena($1)", [tc])), "consumos");
+await prueba("al cobrar se cobra todo junto (menos la seña)", async () => {
+  await como(EMPLEADO, () => q("select cobrar_turno_cancha($1, $2::jsonb)", [tc, J(EFECTIVO)]));
+  const pagos = await q("select monto::float as m from pagos where venta_id = $1 order by monto", [await ventaTurno(tc)]);
+  igual(pagos.map((p) => p.m).join(" + "), "10000 + 28000", "pagos");
+});
+await rechaza("a un turno cobrado no se le suman consumos", () =>
+  como(EMPLEADO, () => q("select sumar_a_turno_cancha($1, $2::jsonb)", [tc, J([{ comida_id: AGUA, cantidad: 1 }])])), "ya está cobrado");
+await prueba("anular el cobro deja la cuenta con sus consumos, abierta", async () => {
+  const v = await ventaTurno(tc);
+  await como(DUENO, () => q("select anular_cobro_cancha($1)", [tc]));
+  const x = await uno("select estado, total from ventas where id = $1", [v]);
+  igual(`${x.estado} ${Number(x.total)}`, "entregado 38000", "venta");
+  igual((await uno("select count(*)::int as n from pagos where venta_id = $1", [v])).n, 0, "pagos");
+});
+await prueba("sacar todos los consumos borra la cuenta y el turno queda reservado", async () => {
+  const v = await ventaTurno(tc);
+  const alquiler = await q("select id, cantidad from venta_items where venta_id = $1 and comida_id is null", [v]);
+  const agua = await stock(AGUA);
+  await como(EMPLEADO, () => q("select editar_venta($1, $2::jsonb)", [v, J(alquiler)]));
+  igual(await ventaTurno(tc), null, "venta del turno");
+  igual(await stock(AGUA), agua + 4, "el agua vuelve al stock");
+  await como(EMPLEADO, () => q("delete from cancha_turnos where id = $1", [tc]));
+});
+
+// ---------------------------------------------------------------------------
+console.log("\nCuentas corrientes: perdonar deuda");
+const saldoDe = async (c) => Number((await uno("select saldo from clientes_saldos where id = $1", [c])).saldo);
+const resumenDe = async (c) => (await uno("select _resumen_caja($1) as r", [c])).r;
+let deudor;
+await prueba("le fían $6.000 a los del partido", async () => {
+  deudor = (await como(EMPLEADO, () => uno("insert into clientes (nombre) values ('Los del partido') returning id"))).id;
+  await como(EMPLEADO, () => venta([{ comida_id: AGUA, cantidad: 3 }], [{ metodo: "cuenta_corriente", monto: null, cliente_id: deudor }]));
+  igual(await saldoDe(deudor), 6000, "saldo");
+});
+await rechaza("el empleado no perdona deudas", () => como(EMPLEADO, () => q("select perdonar_deuda($1)", [deudor])), "Solo el dueño");
+await rechaza("el empleado no anota un perdón a mano", () =>
+  como(EMPLEADO, () => q("insert into cuenta_perdones (cliente_id, monto) values ($1, 6000)", [deudor])), "permission denied");
+await rechaza("no se perdona más de lo que debe", () => como(DUENO, () => q("select perdonar_deuda($1, 7000)", [deudor])), "mayor a lo que debe");
+let antesPerdon;
+await prueba("el dueño perdona una parte ($1.000) y no toca la caja", async () => {
+  antesPerdon = await resumenDe(caja);
+  const r = (await como(DUENO, () => uno("select perdonar_deuda($1, 1000, 'Ganaron el partido') as r", [deudor]))).r;
+  igual(r.saldo, 5000, "saldo");
+  igual((await resumenDe(caja)).efectivo_esperado, antesPerdon.efectivo_esperado, "efectivo esperado");
+});
+await prueba("perdona el resto y lo da de baja", async () => {
+  const r = (await como(DUENO, () => uno("select perdonar_deuda($1, null, 'No va a pagar', true) as r", [deudor]))).r;
+  igual(r.perdonado, 5000, "perdonado");
+  const c = await como(EMPLEADO, () => uno("select saldo, total_perdonado, activo from clientes_saldos where id = $1", [deudor]));
+  igual(`${Number(c.saldo)} ${Number(c.total_perdonado)} ${c.activo}`, "0 6000 false", "cuenta");
+  igual((await resumenDe(caja)).total_vendido, antesPerdon.total_vendido, "total vendido");
+});
+await rechaza("sin deuda no hay nada que perdonar", () => como(DUENO, () => q("select perdonar_deuda($1)", [deudor])), "no tiene deuda");
+await prueba("el empleado ve los perdones y quedan en Actividad", async () => {
+  igual((await como(EMPLEADO, () => q("select monto from cuenta_perdones where cliente_id = $1", [deudor]))).length, 2, "perdones");
+  igual((await uno("select count(*)::int as n from actividad where accion = 'Perdonó una deuda'")).n, 2, "actividad");
+});
+await rechaza("la carta online no ve los perdones", () => anonimo(() => q("select * from cuenta_perdones")), "permission denied");
+
+// ---------------------------------------------------------------------------
+console.log("\nArqueo: turno señado en un arqueo y cobrado en otro");
+let tArqueo;
+let cancha0;
+let caja2;
+await prueba("seña de $8.000 en el arqueo 1 y se cierra", async () => {
+  cancha0 = Number((await resumenDe(caja)).vendido_cancha);
+  tArqueo = await reservar(EMPLEADO, "2030-03-01", "20:00", 60, 30000, "Seña y resto");
+  await como(EMPLEADO, () => q("select senar_turno_cancha($1, 8000, 'efectivo')", [tArqueo]));
+  await como(EMPLEADO, () => q("select cerrar_caja($1, 0)", [caja]));
+});
+await prueba("el resto ($22.000) entra en el arqueo 2 y cada uno muestra lo suyo", async () => {
+  caja2 = (await como(EMPLEADO, () => uno("select abrir_caja(0) as c"))).c.id;
+  await como(EMPLEADO, () => q("select cobrar_turno_cancha($1, $2::jsonb)", [tArqueo, J(EFECTIVO)]));
+  const r2 = await resumenDe(caja2);
+  igual(`${Number(r2.vendido_cancha)} ${Number(r2.total_vendido)}`, "22000 22000", "arqueo 2");
+  igual(Number((await resumenDe(caja)).vendido_cancha) - cancha0, 8000, "arqueo 1 (solo la seña)");
+});
+await prueba("noche + mediodía + cancha = total vendido", async () => {
+  for (const c of [caja, caja2]) {
+    const r = await resumenDe(c);
+    igual(Number(r.vendido_noche) + Number(r.vendido_mediodia) + Number(r.vendido_cancha), Number(r.total_vendido), "suma");
+  }
+});
+await prueba("la actualización corrige los arqueos cerrados", async () => {
+  await db.exec("alter table cajas disable trigger cajas_bloquear_cerrada; update cajas set resumen = resumen || '{\"vendido_cancha\": 999999}' where id = '" + caja + "'; alter table cajas enable trigger cajas_bloquear_cerrada;");
+  await db.exec(leerSql("actualizacion-2026-12-17-perdones-y-arqueo.sql"));
+  const r = (await uno("select resumen from cajas where id = $1", [caja])).resumen;
+  igual(Number(r.vendido_cancha) - cancha0, 8000, "vendido cancha guardado");
+  igual((await uno("select estado from cajas where id = $1", [caja])).estado, "cerrada", "sigue cerrada");
 });
 
 // ---------------------------------------------------------------------------
@@ -358,6 +534,30 @@ await prueba("una venta sin cobrar no cuenta", async () => {
   await como(EMPLEADO, () => venta([{ comida_id: PAPAS, cantidad: 3 }]));
   igual(linea(await datos(), "Papas simples").unidades, antes, "unidades");
 });
+await prueba("lo que consumen en la cancha va a su área y con su costo, no al alquiler", async () => {
+  const antes = await datos();
+  await guardar(DUENO, AGUA, "", 700, 0);
+  const t = (await como(EMPLEADO, () => uno("insert into cancha_turnos (fecha, desde, minutos, cliente_nombre, precio) values ($1::date + 40, '10:00', 60, 'Rentabilidad', 30000) returning id", [HOY]))).id;
+  await como(EMPLEADO, () => q("select sumar_a_turno_cancha($1, $2::jsonb)", [t, J([{ comida_id: AGUA, cantidad: 3 }, { comida_id: BURGUER, cantidad: 1, variante: "Simple" }])]));
+  await como(EMPLEADO, () => q("select cobrar_turno_cancha($1, $2::jsonb)", [t, J(EFECTIVO)]));
+  const d = await datos();
+  const area = (x, id) => x.productos.filter((p) => p.area === id).reduce((a, p) => ({ ventas: a.ventas + Number(p.ventas), costo: a.costo + Number(p.costo) }), { ventas: 0, costo: 0 });
+  igual(area(d, "cancha").ventas - area(antes, "cancha").ventas, 30000, "cancha: solo el alquiler");
+  igual(`${d.cancha.turnos - antes.cancha.turnos} ${d.cancha.minutos - antes.cancha.minutos}`, "1 60", "un turno de una hora");
+  igual(area(d, "cancha").costo, 0, "el alquiler no tiene costo de mercadería");
+  igual(linea(d, "Agua mineral 500 ml").unidades - linea(antes, "Agua mineral 500 ml").unidades, 3, "aguas");
+  igual(d.productos.find((p) => p.nombre === "Agua mineral 500 ml").area, "kiosco", "área del agua");
+  igual(area(d, "noche").ventas - area(antes, "noche").ventas, 7500, "la burguer va a la cocina");
+});
+await prueba("un regalo no suma ventas pero sí lo que costó (también con variante)", async () => {
+  const antes = linea(await datos(), "Burguer Cheese", "Doble");
+  const costo = Number((await uno("select _costo_comida($1, 'Doble') as c", [BURGUER])).c);
+  await como(EMPLEADO, () => venta([{ comida_id: BURGUER, cantidad: 1, variante: "Doble", regalo: true }], []));
+  const d = linea(await datos(), "Burguer Cheese", "Doble");
+  igual(`${d.ventas - antes.ventas} ${d.costo - antes.costo}`, `0 ${costo}`, "ventas y costo");
+});
+await prueba("las deudas perdonadas se informan aparte", async () =>
+  igual(Number((await datos()).perdones), Number((await uno("select coalesce(sum(monto), 0) as m from cuenta_perdones")).m), "perdones"));
 await rechaza("no se borra un insumo que está en una receta", () => como(DUENO, () => q("delete from insumos where id = $1", [ins.Pan])), "foreign key");
 
 console.log("\nRentabilidad: stock y compras de bebidas");
@@ -408,7 +608,7 @@ await prueba("ponerle precio a una compra vieja no pisa el costo de la última",
 await rechaza("compra sin precio no se puede anotar como gasto", () =>
   como(DUENO, () => q("select registrar_compra($1::jsonb, null, 'efectivo')", [J([{ comida_id: COCA15, cantidad: 1 }])])), "cuánto pagaste");
 await prueba("compra pagada con la caja: baja el efectivo del arqueo", async () => {
-  const efectivo = async () => Number((await como(DUENO, () => uno("select resumen_caja($1) as r", [caja]))).r.efectivo_esperado);
+  const efectivo = async () => Number((await como(DUENO, () => uno("select resumen_caja($1) as r", [caja2]))).r.efectivo_esperado);
   const antes = await efectivo();
   await como(DUENO, () => q("select registrar_compra($1::jsonb, null, 'caja')", [J([{ comida_id: COCA15, cantidad: 1, total: 3000 }])]));
   igual(antes - (await efectivo()), 3000, "efectivo");
@@ -430,8 +630,11 @@ await prueba("la mercadería no se cuenta dos veces: va como \"mercaderia\"", as
 });
 await prueba("la cancha trae los turnos y las horas cobradas", async () => {
   const { cancha, productos } = await datos();
-  igual(`${cancha.turnos} ${cancha.minutos}`, "2 150", "turnos y minutos");
-  igual(productos.filter((p) => p.area === "cancha").reduce((a, p) => a + p.ventas, 0), 50000, "ventas (45.000 + seña de 5.000)");
+  const t = await uno("select count(*)::int as n, sum(c.minutos)::int as m from cancha_turnos c join ventas v on v.id = c.venta_id where v.estado = 'cerrado'");
+  igual(`${cancha.turnos} ${cancha.minutos}`, `${t.n} ${t.m}`, "turnos y minutos");
+  // Los alquileres (y las señas de los que no vinieron) son las líneas sin producto
+  const alquiler = await uno("select sum(i.subtotal)::float as t from venta_items i join ventas v on v.id = i.venta_id where v.turno = 'cancha' and v.estado = 'cerrado' and i.comida_id is null");
+  igual(productos.filter((p) => p.area === "cancha").reduce((a, p) => a + p.ventas, 0), alquiler.t, "ventas");
 });
 await prueba("las ventas del reporte son todas las cobradas", async () => {
   const total = (await datos()).productos.reduce((a, p) => a + p.ventas, 0);

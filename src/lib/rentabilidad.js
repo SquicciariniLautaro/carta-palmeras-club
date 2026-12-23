@@ -2,6 +2,7 @@
 // así se puede probar solo (npm run probar).
 //
 //   ganancia real = ventas − costo de lo vendido − gastos variables − costos fijos
+//                   − deudas perdonadas (ventas fiadas que no se van a cobrar)
 //
 // El costo de lo vendido NO es lo que se compró: lo que quedó en la heladera
 // todavía es del negocio. En el kiosco es la cuenta de siempre:
@@ -52,6 +53,7 @@ export function calcularRentabilidad(datos, fijos, { desde, hasta }) {
       faltantes: id === "kiosco" ? n(datos.faltantes) : 0,
       variables: suma(variables.filter((g) => g.area === id), (g) => g.monto),
       fijos: parteDelMes(suma(fijos, (f) => (n(f.mensual) * n(f[`pct_${id}`])) / 100), desde, hasta),
+      perdones: 0,
       sinCosto: suma(productos, (p) => p.sin_costo),
     };
     areas[id] = cerrar(a);
@@ -64,6 +66,7 @@ export function calcularRentabilidad(datos, fijos, { desde, hasta }) {
     faltantes: suma(partes, (a) => a.faltantes),
     variables: suma(partes, (a) => a.variables) + generales,
     fijos: suma(partes, (a) => a.fijos),
+    perdones: n(datos.perdones), // no son de un área
     sinCosto: suma(partes, (a) => a.sinCosto),
   });
 
@@ -99,7 +102,7 @@ export function calcularRentabilidad(datos, fijos, { desde, hasta }) {
 // aporte = lo que deja antes de pagar los fijos · resultado = ganancia real
 function cerrar(a) {
   const aporte = a.ventas - a.costo - a.faltantes - a.variables;
-  const resultado = aporte - a.fijos;
+  const resultado = aporte - a.fijos - a.perdones;
   return { ...a, aporte, resultado, margen: a.ventas > 0 ? resultado / a.ventas : null };
 }
 

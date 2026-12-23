@@ -20,6 +20,7 @@ const RENGLONES = [
   { clave: "variables", nombre: "Gastos variables", resta: true, ayuda: "Delivery, limpieza, arreglos… (de Gastos y costos)" },
   { clave: "aporte", nombre: "Lo que deja antes de los fijos", fuerte: true },
   { clave: "fijos", nombre: "Costos fijos", resta: true, ayuda: "Personal, luz, gas, alquiler… la parte de estos días" },
+  { clave: "perdones", nombre: "Deudas perdonadas", resta: true, soloSiHay: true, ayuda: "Ventas fiadas que no se van a cobrar" },
   { clave: "resultado", nombre: "Ganancia real", total: true },
 ];
 
@@ -73,6 +74,7 @@ export default function RentabilidadResumen({ onIr }) {
 
   const listo = resultado.clave === clave && !resultado.error && resultado.datos;
   const r = useMemo(() => (listo ? calcularRentabilidad(resultado.datos, resultado.fijos, periodo) : null), [listo, resultado, periodo]);
+  const renglones = RENGLONES.filter((f) => !f.soloSiHay || r?.total[f.clave] > 0);
   const productos = useMemo(
     () =>
       listo
@@ -100,7 +102,7 @@ export default function RentabilidadResumen({ onIr }) {
             { titulo: "Concepto", clave: "nombre", ancho: 34 },
             ...COLUMNAS.map((c) => ({ titulo: c.nombre, tipo: "moneda", ancho: 18, valor: (f) => (f.resta ? -1 : 1) * (c.id === "total" ? r.total : r.areas[c.id])[f.clave] })),
           ],
-          filas: RENGLONES,
+          filas: renglones,
           notas: [
             "Costo de lo vendido: ingredientes de cada plato y costo de compra de cada bebida al momento de la venta. No es lo que se compró en el período.",
             "Costos fijos: la parte de los costos fijos predeterminados que corresponde a los días del período.",
@@ -223,7 +225,7 @@ export default function RentabilidadResumen({ onIr }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {RENGLONES.map((f) => (
+                  {renglones.map((f) => (
                     <tr key={f.clave} className={`border-b border-borde/60 last:border-0 ${f.total ? "bg-borde/40 text-base font-bold" : f.fuerte ? "font-semibold" : ""}`}>
                       <th scope="row" className={`py-2 text-left ${f.total ? "pl-2 font-bold" : f.fuerte ? "font-semibold" : "font-normal"}`}>
                         {f.nombre}

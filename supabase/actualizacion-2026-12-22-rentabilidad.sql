@@ -130,6 +130,7 @@ as $$
 $$;
 
 -- Qué variante se vendió: el detalle de la venta siempre empieza con ella
+-- (en los regalos, después de "Regalo · ")
 create or replace function public._variante_vendida(p_comida_id uuid, p_detalle text)
 returns text
 language sql
@@ -140,9 +141,10 @@ as $$
   select coalesce((
     select e ->> 'nombre'
       from public.comidas c,
-           jsonb_array_elements(case when jsonb_typeof(c.opciones -> 'variantes') = 'array' then c.opciones -> 'variantes' else '[]'::jsonb end) e
+           jsonb_array_elements(case when jsonb_typeof(c.opciones -> 'variantes') = 'array' then c.opciones -> 'variantes' else '[]'::jsonb end) e,
+           lateral (select regexp_replace(p_detalle, '^Regalo · ', '') as detalle) d
      where c.id = p_comida_id
-       and (p_detalle = e ->> 'nombre' or starts_with(p_detalle, (e ->> 'nombre') || ' · '))
+       and (d.detalle = e ->> 'nombre' or starts_with(d.detalle, (e ->> 'nombre') || ' · '))
      order by length(e ->> 'nombre') desc
      limit 1), '');
 $$;
@@ -435,17 +437,22 @@ begin
   end if;
   return jsonb_build_object(
     -- area: noche y mediodia (cocina), kiosco o cancha. costo null = no se sabe
+    -- La cuenta de un turno de cancha trae el alquiler (la línea sin producto) y lo
+    -- que consumieron: cada consumo va a su área, con su costo. Los regalos suman
+    -- costo aunque no se cobren.
     'productos', (
       with items as (
         select i.nombre, i.cantidad, i.subtotal, x.variante,
-               case when v.turno = 'cancha' then 'cancha' when k.controla_stock then 'kiosco' else v.turno end as area,
-               case when v.turno = 'cancha' then 0 else coalesce(vc.costo, public._costo_comida(i.comida_id, x.variante)) end as costo
+               case when x.alquiler then 'cancha' when k.controla_stock then 'kiosco'
+                    when v.turno = 'cancha' then coalesce(c.turno, 'noche') else v.turno end as area,
+               case when x.alquiler then 0 else coalesce(vc.costo, public._costo_comida(i.comida_id, x.variante)) end as costo
           from public.ventas v
           join public.venta_items i on i.venta_id = v.id
           left join public.comidas c on c.id = i.comida_id
           left join public.categorias k on k.id = c.categoria_id
           left join public.venta_costos vc on vc.venta_item_id = i.id
-          cross join lateral (select public._variante_vendida(i.comida_id, i.detalle) as variante) x
+          cross join lateral (select public._variante_vendida(i.comida_id, i.detalle) as variante,
+                                     v.turno = 'cancha' and i.comida_id is null and i.precio_lista is null as alquiler) x
          where v.estado = 'cerrado' and v.created_at >= v_d and v.created_at < v_h
       )
       select coalesce(jsonb_agg(to_jsonb(p)), '[]'::jsonb) from (
@@ -464,6 +471,8 @@ begin
                  from public.cancha_turnos t join public.ventas v on v.id = t.venta_id
                 where v.estado = 'cerrado' and v.created_at >= v_d and v.created_at < v_h),
     'faltantes', (select coalesce(sum(-s.ajustes * coalesce(s.costo, 0)), 0) from public._control_stock(desde, hasta) s),
+    -- Ventas fiadas que ya se contaron y no se van a cobrar nunca
+    'perdones', (select coalesce(sum(p.monto), 0) from public.cuenta_perdones p where p.created_at >= v_d and p.created_at < v_h),
     'envios', (select count(*) from public.ventas v
                 where v.estado = 'cerrado' and v.created_at >= v_d and v.created_at < v_h and v.nota ~* '^env[ií]o a domicilio'));
 end;

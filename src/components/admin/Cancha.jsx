@@ -1,68 +1,67 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import { supabase, mensajeDeError } from "../../lib/supabase";
-import { fechaInput, formatearFecha, formatearPesos } from "../../lib/formato";
-import { imprimirTicket, leerConfigImpresora } from "../../lib/impresion";
+import { formatearFecha, formatearPesos } from "../../lib/formato";
+import { leerConfigImpresora } from "../../lib/impresion";
 import { useCaja, useClientes } from "../../hooks/useCaja";
 import { useRol } from "../../hooks/useRol";
-import { IconoAnular, IconoBasura, IconoCalendario, IconoCheck, IconoEditar, IconoEfectivo, IconoMas, IconoPelota, IconoRecibo, IconoTransferencia } from "../ui/Iconos";
+import {
+  IconoAnular,
+  IconoBasura,
+  IconoCalendario,
+  IconoCheck,
+  IconoEditar,
+  IconoEfectivo,
+  IconoImpresora,
+  IconoMas,
+  IconoPelota,
+  IconoRecibo,
+  IconoRegalo,
+  IconoTransferencia,
+  IconoVaso,
+} from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
 import Confirmar from "../ui/Confirmar";
 import Modal from "../ui/Modal";
 import FormPagos from "./FormPagos";
-import { PAGO_INICIAL, pagoUsaCaja, pagosConMontos, validarPago } from "./pagosUtils";
+import CobrarTurno from "./CobrarTurno";
+import SumarACuenta from "./SumarACuenta";
+import EditarVenta from "./EditarVenta";
+import { PAGO_INICIAL, pagoUsaCaja, validarPago } from "./pagosUtils";
 import { desdeInput, hoyInput, textoPagos } from "./ventasUtils";
+import {
+  COLUMNAS_TURNO,
+  aHora,
+  aMinutos,
+  consumosDe,
+  diaNocheDe,
+  diaReal,
+  esMadrugada,
+  estaCobrado,
+  estaSenado,
+  fechaReal,
+  horario,
+  imprimirCuentaTurno,
+  imprimirTicketDeVenta,
+  nocheDe,
+  pagadoDe,
+  redondo,
+  restaDe,
+  sumarDias,
+  textoDuracion,
+  CORTE_MADRUGADA,
+  totalTurnoDe,
+} from "./canchaUtils";
 
-// Horas que se muestran en la grilla del día (el turno puede empezar a cualquier hora)
-const HORAS = Array.from({ length: 16 }, (_, i) => i + 8); // de 08:00 a 24:00
+// Horas que se muestran en la grilla del día (el turno puede empezar a cualquier hora).
+// La última es la de las 00:00: queda en la grilla de la noche anterior.
+const HORAS = Array.from({ length: 17 }, (_, i) => i + 8); // de 08:00 a 00:00
 const DURACIONES = [60, 90, 120, 150, 180, 240];
 const DIAS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
 
-const COLUMNAS = "*, ventas(id, numero, estado, total, pagos(metodo, monto, nota, usuario))";
-
-// "20:00:00" → minutos desde las 00
-function aMinutos(hora) {
-  const [h, m] = String(hora).split(":").map(Number);
-  return h * 60 + m;
-}
-
-// 1290 → "21:30" (pasada la medianoche vuelve a 00:00)
-function aHora(minutos) {
-  const total = ((minutos % 1440) + 1440) % 1440;
-  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-}
-
-function textoDuracion(minutos) {
-  const h = Math.floor(minutos / 60);
-  const m = minutos % 60;
-  return [h ? `${h} h` : "", m ? `${m} min` : ""].filter(Boolean).join(" ");
-}
-
-function horario(t) {
-  const inicio = aMinutos(t.desde);
-  return `${aHora(inicio)} a ${aHora(inicio + t.minutos)}`;
-}
-
-const redondo = (n) => Math.round(n * 100) / 100;
+const nombreDia = (fecha) => DIAS[desdeInput(fecha).getDay()].toLowerCase();
 const precioDe = (porHora, minutos) => redondo(Number(porHora || 0) * (minutos / 60));
 const porHoraDe = (precio, minutos) => String(redondo(Number(precio) / (minutos / 60)));
-
-// Estado de la plata de un turno: lo pagado (señas incluidas) y lo que falta
-const estaCobrado = (t) => t.ventas?.estado === "cerrado";
-const pagadoDe = (t) => (t.ventas?.pagos ?? []).reduce((acc, p) => acc + Number(p.monto), 0);
-const estaSenado = (t) => !estaCobrado(t) && pagadoDe(t) > 0;
-const restaDe = (t) => redondo(Number(t.precio) - pagadoDe(t));
-
-function sumarDias(fecha, dias) {
-  const d = desdeInput(fecha);
-  d.setDate(d.getDate() + dias);
-  return fechaInput(d);
-}
-
-async function imprimirTicketDeVenta(ventaId) {
-  const { data } = await supabase.from("ventas").select("*, venta_items(*), pagos(metodo, monto)").eq("id", ventaId).single();
-  if (data) imprimirTicket(data, data.pagos ?? []);
-}
 
 function Resumen({ titulo, valor, detalle }) {
   return (
@@ -111,11 +110,13 @@ function CampoPrecio({ valor, onCambio, precioHora, bloqueado, ayuda }) {
 function FormTurno({ inicial, precioHora, onCerrar, onGuardado }) {
   const { esDueno } = useRol();
   const editando = Boolean(inicial.id);
-  const conPagos = editando && (estaCobrado(inicial) || estaSenado(inicial));
+  // Con cuenta (cobro, seña o consumos) el precio y la duración quedan fijos
+  const conPagos = editando && Boolean(inicial.venta_id);
   const { caja } = useCaja();
   const { clientes, recargar: recargarClientes } = useClientes(!editando);
   const [v, setV] = useState(() => ({
-    fecha: inicial.fecha,
+    // El día de la grilla: un turno de las 00:00 es de la noche anterior
+    fecha: editando ? nocheDe(inicial) : inicial.fecha,
     desde: String(inicial.desde ?? "20:00").slice(0, 5),
     minutos: inicial.minutos ?? 60,
     precioHora: inicial.precio ? porHoraDe(inicial.precio, inicial.minutos) : precioHora != null ? String(precioHora) : "",
@@ -167,7 +168,7 @@ function FormTurno({ inicial, precioHora, onCerrar, onGuardado }) {
     }
 
     const fila = {
-      fecha: v.fecha,
+      fecha: fechaReal(v.fecha, v.desde),
       desde: v.desde,
       minutos: Number(v.minutos),
       cliente_nombre: v.cliente.trim(),
@@ -210,7 +211,7 @@ function FormTurno({ inicial, precioHora, onCerrar, onGuardado }) {
       )}
       <div className="grid gap-3 sm:grid-cols-3">
         <label>
-          <span className="etiqueta">Día</span>
+          <span className="etiqueta">{esMadrugada(v.desde || "12:00") ? "Noche del" : "Día"}</span>
           <input type="date" className="campo" value={v.fecha} onChange={(e) => set({ fecha: e.target.value })} required />
         </label>
         <label>
@@ -232,6 +233,13 @@ function FormTurno({ inicial, precioHora, onCerrar, onGuardado }) {
       </div>
       <p className="-mt-2 text-xs text-tinta-suave">
         De {aHora(aMinutos(v.desde || "00:00"))} a {aHora(aMinutos(v.desde || "00:00") + Number(v.minutos))}
+        {v.desde && v.fecha && esMadrugada(v.desde) && (
+          <strong className="text-cancha">
+            {" "}
+            · pasada la medianoche: es la noche del {nombreDia(v.fecha)} {formatearFecha(v.fecha)} (ya del {nombreDia(fechaReal(v.fecha, v.desde))}{" "}
+            {formatearFecha(fechaReal(v.fecha, v.desde))})
+          </strong>
+        )}
       </p>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -251,7 +259,13 @@ function FormTurno({ inicial, precioHora, onCerrar, onGuardado }) {
           onCambio={(precio) => set({ precioHora: precio })}
           precioHora={precioHora}
           bloqueado={conPagos}
-          ayuda={conPagos ? "Ya tiene una seña o un cobro: para cambiar el precio, el dueño tiene que anularlo." : undefined}
+          ayuda={
+            conPagos
+              ? estaCobrado(inicial) || estaSenado(inicial)
+                ? "Ya tiene una seña o un cobro: para cambiar el precio, el dueño tiene que anularlo."
+                : "Ya tiene consumos anotados: para cambiar el precio, sacalos de la cuenta."
+              : undefined
+          }
         />
         <div className="rounded-xl bg-fondo p-3">
           <p className="text-xs text-tinta-suave">Total del turno</p>
@@ -307,64 +321,6 @@ function FormTurno({ inicial, precioHora, onCerrar, onGuardado }) {
   );
 }
 
-// Cobra lo que falta del turno (si dejó seña, solo el resto)
-function CobrarTurno({ turno, onCerrar, onCobrado }) {
-  const { caja } = useCaja();
-  const { clientes, recargar: recargarClientes } = useClientes();
-  const [pago, setPago] = useState(PAGO_INICIAL);
-  const [conTicket, setConTicket] = useState(() => leerConfigImpresora().ticketAlCobrar);
-  const [guardando, setGuardando] = useState(false);
-  const total = restaDe(turno);
-  const sena = pagadoDe(turno);
-
-  async function cobrar() {
-    const { error: invalido, pagos } = validarPago(pago, total);
-    if (invalido) return toast.error(invalido);
-    if (pagoUsaCaja(pago) && !caja) return toast.error("Abrí la caja para cobrar en efectivo o por transferencia.");
-    setGuardando(true);
-    const { data, error } = await supabase.rpc("cobrar_turno_cancha", { turno_id: turno.id, pagos });
-    setGuardando(false);
-    if (error) return toast.error(mensajeDeError(error, "No se pudo registrar el cobro."));
-    if (conTicket) await imprimirTicketDeVenta(data.id);
-    toast.success(`Turno de ${turno.cliente_nombre} cobrado: ${formatearPesos(total)} (${textoPagos(pagosConMontos(pagos, total), formatearPesos)})`);
-    onCobrado();
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="rounded-2xl border-2 border-emerald-500 bg-emerald-50 p-4 text-center">
-        <p className="text-xs font-semibold uppercase tracking-wider text-emerald-800">{sena > 0 ? "Falta cobrar" : "Total a cobrar"}</p>
-        <p className="cifras mt-1 text-4xl font-bold text-emerald-900">{formatearPesos(total)}</p>
-        <p className="mt-1 text-sm text-emerald-900">
-          {turno.cliente_nombre} · {formatearFecha(turno.fecha)} · {horario(turno)} ({textoDuracion(turno.minutos)})
-        </p>
-        {sena > 0 && (
-          <p className="cifras mt-1 text-xs text-emerald-800">
-            Turno {formatearPesos(turno.precio)} − seña {formatearPesos(sena)}
-          </p>
-        )}
-      </div>
-
-      <FormPagos total={total} valor={pago} onCambio={setPago} clientes={clientes} onClienteCreado={recargarClientes} />
-
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="size-4 accent-palmera" checked={conTicket} onChange={(e) => setConTicket(e.target.checked)} />
-        Imprimir el ticket para el cliente
-      </label>
-
-      <div className="grid gap-2 sm:grid-cols-[auto_1fr]">
-        <button type="button" className="boton-secundario" onClick={onCerrar} disabled={guardando}>
-          Volver
-        </button>
-        <button type="button" className="boton bg-emerald-600 py-3 text-base text-white hover:bg-emerald-700" onClick={cobrar} disabled={guardando}>
-          <IconoCheck className="size-5" /> {guardando ? "Registrando cobro…" : "Cobrar turno"}
-        </button>
-      </div>
-      <p className="text-xs text-tinta-suave">El cobro queda en la caja abierta y en Finanzas como venta de la cancha.</p>
-    </div>
-  );
-}
-
 // Seña: una parte del precio, en efectivo o por transferencia (entra en la caja)
 function SenarTurno({ turno, onCerrar, onSenado }) {
   const { caja } = useCaja();
@@ -394,7 +350,7 @@ function SenarTurno({ turno, onCerrar, onSenado }) {
           {turno.cliente_nombre} · {formatearFecha(turno.fecha)} · {horario(turno)}
         </p>
         <p className="cifras text-tinta-suave">
-          Turno {formatearPesos(turno.precio)}
+          {consumosDe(turno).length > 0 ? `Alquiler y consumos ${formatearPesos(totalTurnoDe(turno))}` : `Turno ${formatearPesos(turno.precio)}`}
           {pagadoDe(turno) > 0 && ` · ya señó ${formatearPesos(pagadoDe(turno))}`} · falta {formatearPesos(resta)}
         </p>
       </div>
@@ -441,7 +397,8 @@ function FormFijo({ inicial, precioHora, onCerrar, onGuardado }) {
   const editando = Boolean(inicial.id);
   const { esDueno } = useRol();
   const [v, setV] = useState(() => ({
-    dia: inicial.dia_semana ?? new Date().getDay(),
+    // El día de la noche: un turno fijo de las 00:00 se anota en el día anterior
+    dia: inicial.id ? diaNocheDe(inicial) : new Date().getDay(),
     desde: String(inicial.desde ?? "20:00").slice(0, 5),
     minutos: inicial.minutos ?? 60,
     precioHora: inicial.precio ? porHoraDe(inicial.precio, inicial.minutos) : precioHora != null ? String(precioHora) : "",
@@ -459,7 +416,7 @@ function FormFijo({ inicial, precioHora, onCerrar, onGuardado }) {
     if (!v.cliente.trim()) return toast.error("Poné de quién es el turno fijo.");
     if (!(total > 0)) return toast.error("Poné el precio por hora.");
     const fila = {
-      dia_semana: Number(v.dia),
+      dia_semana: diaReal(v.dia, v.desde),
       desde: v.desde,
       minutos: Number(v.minutos),
       cliente_nombre: v.cliente.trim(),
@@ -474,7 +431,9 @@ function FormFijo({ inicial, precioHora, onCerrar, onGuardado }) {
       : await supabase.from("cancha_fijos").insert(fila);
     setGuardando(false);
     if (error) return toast.error(mensajeDeError(error, "No se pudo guardar el turno fijo."));
-    toast.success(editando ? "Turno fijo actualizado" : `Turno fijo anotado: ${DIAS[v.dia].toLowerCase()}s ${v.desde}`);
+    toast.success(
+      editando ? "Turno fijo actualizado" : `Turno fijo anotado: ${DIAS[v.dia].toLowerCase()}s ${v.desde}${esMadrugada(v.desde) ? " (pasada la medianoche)" : ""}`
+    );
     onGuardado();
   }
 
@@ -536,7 +495,8 @@ function FormFijo({ inicial, precioHora, onCerrar, onGuardado }) {
         </label>
       )}
       <p className="text-xs text-tinta-suave">
-        Aparece solo en la grilla de cada {DIAS[v.dia].toLowerCase()}, desde hoy en adelante. Si un día no vienen, se libera ese día desde la
+        Aparece solo en la grilla de cada {DIAS[v.dia].toLowerCase()}
+        {v.desde && esMadrugada(v.desde) ? ` (a la noche, pasada la medianoche: ya es ${DIAS[(Number(v.dia) + 1) % 7].toLowerCase()})` : ""}, desde hoy en adelante. Si un día no vienen, se libera ese día desde la
         lista de turnos.
       </p>
       <div className="flex justify-end gap-2 border-t border-borde pt-4">
@@ -568,7 +528,9 @@ function TurnosFijos({ precioHora, onCambio }) {
       .then(({ data, error }) => {
         if (!activo) return;
         if (error) toast.error(mensajeDeError(error, "No se pudieron cargar los turnos fijos."));
-        setFijos(data ?? []);
+        // Ordenados como en la grilla: los de las 00:00 al final de la noche anterior
+        const orden = (f) => diaNocheDe(f) * 2000 + aMinutos(f.desde) + (esMadrugada(f.desde) ? 1440 : 0);
+        setFijos((data ?? []).sort((a, b) => orden(a) - orden(b)));
       });
     return () => {
       activo = false;
@@ -613,7 +575,8 @@ function TurnosFijos({ precioHora, onCambio }) {
             <li key={f.id} className={`flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm ${f.activo ? "" : "opacity-60"}`}>
               <span className="min-w-0">
                 <span className="block font-semibold">
-                  {DIAS[f.dia_semana]} {horario(f)} · {f.cliente_nombre}
+                  {DIAS[diaNocheDe(f)]} {horario(f)}
+                  {esMadrugada(f.desde) ? " (pasada la medianoche)" : ""} · {f.cliente_nombre}
                 </span>
                 <span className="text-xs text-tinta-suave">
                   {formatearPesos(f.precio)} · {textoDuracion(f.minutos)}
@@ -683,11 +646,13 @@ function PrecioCancha({ precioHora, onCerrar, onGuardado }) {
   );
 }
 
-function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, onNoVino }) {
+function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, onNoVino, onSumar, onRegalo, onEditarConsumos }) {
   const { esDueno } = useRol();
   const cobrado = estaCobrado(turno);
   const senado = estaSenado(turno);
   const pagos = turno.ventas?.pagos ?? [];
+  const consumos = consumosDe(turno);
+  const totalConsumos = consumos.reduce((acc, i) => acc + Number(i.subtotal), 0);
   return (
     <li className={`tarjeta grid gap-3 p-4 sm:grid-cols-[110px_minmax(0,1fr)_auto] sm:items-center ${cobrado ? "" : "bg-cancha-suave/40"}`}>
       <div>
@@ -700,8 +665,36 @@ function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, 
           {turno.fijo_id && <Etiqueta clase="border-cancha/40 bg-cancha-suave text-cancha">Fijo</Etiqueta>}
         </p>
         <p className="text-xs text-tinta-suave">{[turno.cliente_telefono, turno.nota].filter(Boolean).join(" · ") || "Sin notas"}</p>
+        {consumos.length > 0 && (
+          <ul className="mt-1.5 space-y-0.5 rounded-lg bg-papel/70 px-2 py-1.5 text-xs">
+            {consumos.map((i) => (
+              <li key={i.id} className="flex justify-between gap-2">
+                <span className="min-w-0 truncate">
+                  <strong>{i.cantidad}x</strong> {i.nombre}
+                  {i.regalo && (
+                    <span className="ml-1 inline-flex items-center gap-0.5 font-semibold text-regalo">
+                      <IconoRegalo className="size-3" /> regalo
+                    </span>
+                  )}
+                </span>
+                <span className="cifras shrink-0">{i.regalo ? "$ 0" : formatearPesos(i.subtotal)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <p className="mt-1 flex flex-wrap items-center gap-2 text-sm">
-          <span className="cifras font-semibold">{formatearPesos(turno.precio)}</span>
+          <span className="cifras font-semibold">
+            {consumos.length > 0 ? (
+              <>
+                {formatearPesos(totalTurnoDe(turno))}{" "}
+                <span className="text-xs font-normal text-tinta-suave">
+                  (alquiler {formatearPesos(turno.precio)} + consumos {formatearPesos(totalConsumos)})
+                </span>
+              </>
+            ) : (
+              formatearPesos(turno.precio)
+            )}
+          </span>
           {cobrado ? (
             <Etiqueta clase="border-emerald-300 bg-emerald-100 text-emerald-900">
               Cobrado #{turno.ventas.numero} · {textoPagos(pagos, formatearPesos)}
@@ -725,12 +718,31 @@ function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, 
             <button type="button" className="boton bg-emerald-600 px-3 py-2 text-xs text-white hover:bg-emerald-700" onClick={onCobrar}>
               <IconoCheck className="size-4" /> Cobrar
             </button>
+            <button
+              type="button"
+              className="boton-secundario px-3 py-2 text-xs"
+              onClick={() => imprimirCuentaTurno(turno)}
+              title="Imprimir la cuenta para llevarle al cliente, sin cobrarla (el turno sigue abierto)"
+            >
+              <IconoImpresora className="size-4" /> Imprimir cuenta
+            </button>
+            <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onSumar} title="Anotar lo que consumen: se cobra junto con el alquiler">
+              <IconoVaso className="size-4" /> Consumos
+            </button>
+            <button type="button" className="boton-secundario px-3 py-2 text-xs text-regalo" onClick={onRegalo} title="Anotar algo de regalo (ej.: la cerveza que va con la cancha)">
+              <IconoRegalo className="size-4" /> Regalo
+            </button>
             <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onSenar}>
               Señar
             </button>
+            {consumos.length > 0 && (
+              <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onEditarConsumos} title="Corregir o sacar consumos">
+                <IconoEditar className="size-4" /> Corregir consumos
+              </button>
+            )}
           </>
         )}
-        {esDueno && senado && (
+        {esDueno && senado && consumos.length === 0 && (
           <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onNoVino}>
             No vino
           </button>
@@ -760,7 +772,7 @@ function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, 
 
 // Cancha de fútbol: turnos de alquiler por hora, señas, turnos fijos y su cobro.
 // Lo cobrado entra en la caja y en Finanzas como venta de la "Cancha".
-export default function Cancha() {
+export default function Cancha({ comidas = [], categorias = [], actualizacion = 0, onCambio }) {
   const { esDueno } = useRol();
   const [fecha, setFecha] = useState(hoyInput);
   const [recarga, setRecarga] = useState(0);
@@ -772,11 +784,16 @@ export default function Cancha() {
   const [aBorrar, setABorrar] = useState(null);
   const [aAnular, setAAnular] = useState(null);
   const [noVino, setNoVino] = useState(null);
+  const [aSumar, setASumar] = useState(null); // { tipo: "turno", turno, regalo }
+  const [consumosAEditar, setConsumosAEditar] = useState(null); // venta del turno
   const [verFijos, setVerFijos] = useState(false);
   const [editarPrecio, setEditarPrecio] = useState(false);
   const [procesando, setProcesando] = useState(false);
 
-  const recargar = useCallback(() => setRecarga((n) => n + 1), []);
+  const recargar = useCallback(() => {
+    setRecarga((n) => n + 1);
+    onCambio?.();
+  }, [onCambio]);
 
   // Precio por hora que fijó el dueño (null = no lo cargó)
   useEffect(() => {
@@ -793,12 +810,20 @@ export default function Cancha() {
   }, [recarga]);
 
   // Antes de leer el día, la base anota los turnos fijos que tocan ese día
-  const clave = `${fecha}-${recarga}`;
+  const clave = `${fecha}-${recarga}-${actualizacion}`;
+  // La grilla es de la noche: los turnos del día desde las 06:00 y los de madrugada del día siguiente
   useEffect(() => {
     let activo = true;
-    supabase
-      .rpc("preparar_turnos_fijos", { fecha })
-      .then(() => supabase.from("cancha_turnos").select(COLUMNAS).eq("fecha", fecha).order("desde"))
+    const manana = sumarDias(fecha, 1);
+    Promise.all([supabase.rpc("preparar_turnos_fijos", { fecha }), supabase.rpc("preparar_turnos_fijos", { fecha: manana })])
+      .then(() =>
+        supabase
+          .from("cancha_turnos")
+          .select(COLUMNAS_TURNO)
+          .or(`and(fecha.eq.${fecha},desde.gte."${aHora(CORTE_MADRUGADA)}"),and(fecha.eq.${manana},desde.lt."${aHora(CORTE_MADRUGADA)}")`)
+          .order("fecha")
+          .order("desde")
+      )
       .then(({ data, error }) => activo && setResultado({ clave, turnos: data ?? [], error }));
     return () => {
       activo = false;
@@ -820,9 +845,10 @@ export default function Cancha() {
   }, [turnos]);
 
   // Una hora está ocupada si algún turno la pisa, aunque sea en parte
+  // (los de madrugada cuentan desde las 24:00 de esta noche)
   const ocupada = (hora) =>
     turnos.find((t) => {
-      const inicio = aMinutos(t.desde);
+      const inicio = aMinutos(t.desde) + (t.fecha === fecha ? 0 : 1440);
       return inicio < (hora + 1) * 60 && hora * 60 < inicio + t.minutos;
     });
 
@@ -909,12 +935,12 @@ export default function Cancha() {
         <Resumen titulo="Turnos del día" valor={turnos.length} detalle={`${resumen.horas.toLocaleString("es-AR")} h reservadas`} />
         <Resumen titulo="Cobrado (con señas)" valor={formatearPesos(resumen.cobrado)} detalle={resumen.senas ? `${resumen.senas} señado${resumen.senas === 1 ? "" : "s"}` : null} />
         <Resumen titulo="Falta cobrar" valor={formatearPesos(resumen.falta)} detalle={resumen.pendientes ? `${resumen.pendientes} sin cobrar del todo` : "Todo cobrado"} />
-        <Resumen titulo="Horas libres" valor={HORAS.filter((h) => !ocupada(h)).length} detalle="de 08:00 a 24:00" />
+        <Resumen titulo="Horas libres" valor={HORAS.filter((h) => !ocupada(h)).length} detalle="de 08:00 a 01:00" />
       </div>
 
       <div>
         <p className="etiqueta">Grilla del día (tocá una hora libre para reservarla)</p>
-        <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8 lg:grid-cols-16">
+        <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-9 lg:grid-cols-17">
           {HORAS.map((h) => {
             const turno = ocupada(h);
             return (
@@ -940,7 +966,10 @@ export default function Cancha() {
             );
           })}
         </div>
-        <p className="mt-1 text-xs text-tinta-suave">Verde lleno: cobrado · Verde medio: señado · Verde claro: reservado, falta cobrar.</p>
+        <p className="mt-1 text-xs text-tinta-suave">
+          Verde lleno: cobrado · Verde medio: señado · Verde claro: reservado, falta cobrar. Si se quedan consumiendo, anotalo en "Consumos" del turno
+          y se cobra todo junto.
+        </p>
       </div>
 
       {cargando ? (
@@ -967,6 +996,9 @@ export default function Cancha() {
               onBorrar={() => setABorrar(t)}
               onAnular={() => setAAnular(t)}
               onNoVino={() => setNoVino(t)}
+              onSumar={() => setASumar({ tipo: "turno", turno: t })}
+              onRegalo={() => setASumar({ tipo: "turno", turno: t, regalo: true })}
+              onEditarConsumos={() => setConsumosAEditar(t.ventas)}
             />
           ))}
         </ul>
@@ -992,6 +1024,15 @@ export default function Cancha() {
       <Modal abierto={Boolean(aCobrar)} onCerrar={() => setACobrar(null)} titulo="Cobrar turno de cancha" ancho="max-w-lg">
         {aCobrar && <CobrarTurno key={aCobrar.id} turno={aCobrar} onCerrar={() => setACobrar(null)} onCobrado={terminar(setACobrar)} />}
       </Modal>
+
+      <SumarACuenta destino={aSumar} comidas={comidas} categorias={categorias} onCerrar={() => setASumar(null)} onListo={terminar(setASumar)} />
+
+      <EditarVenta
+        venta={consumosAEditar}
+        comidas={comidas}
+        onCerrar={() => setConsumosAEditar(null)}
+        onGuardada={terminar(setConsumosAEditar)}
+      />
 
       <Modal abierto={Boolean(aSenar)} onCerrar={() => setASenar(null)} titulo="Registrar seña" ancho="max-w-md">
         {aSenar && <SenarTurno key={aSenar.id} turno={aSenar} onCerrar={() => setASenar(null)} onSenado={terminar(setASenar)} />}
@@ -1037,7 +1078,7 @@ export default function Cancha() {
       <Confirmar
         abierto={Boolean(aAnular)}
         titulo={aAnular && estaCobrado(aAnular) ? "Anular el cobro del turno" : "Anular la seña"}
-        mensaje="Se borra lo cobrado del turno, señas incluidas (sale de la caja y de la cuenta corriente, si se había fiado), y el turno queda reservado sin cobrar. Si ya está en un arqueo cerrado, no se puede anular."
+        mensaje="Se borra lo cobrado del turno, señas incluidas (sale de la caja y de la cuenta corriente, si se había fiado), y el turno queda sin cobrar. Lo que consumieron sigue anotado en su cuenta. Si ya está en un arqueo cerrado, no se puede anular."
         textoConfirmar="Anular"
         procesando={procesando}
         onConfirmar={() => accion(() => supabase.rpc("anular_cobro_cancha", { turno_id: aAnular.id }), "Cobro anulado: el turno quedó sin cobrar", "No se pudo anular el cobro.")}

@@ -48,9 +48,37 @@ export function hojaProductos(ventas, subtitulo) {
       { titulo: "Cantidad", clave: "cantidad", tipo: "entero", ancho: 10 },
       { titulo: "Precio unitario", clave: "precio_unitario", tipo: "moneda", ancho: 15 },
       { titulo: "Subtotal", clave: "subtotal", tipo: "moneda", ancho: 15 },
+      { titulo: "Regalo", valor: (f) => (f.regalo ? "Sí" : ""), ancho: 9 },
     ],
     filas,
     totales: ["cantidad", "subtotal"],
+    notas: ["Los regalos (cortesías) van a $ 0: lo que valen en la carta está en la hoja Regalos."],
+  };
+}
+
+// Regalos (cortesías): lo que se dio sin cobrar, valuado a precio de carta
+export function hojaRegalos(regalos, subtitulo) {
+  return {
+    nombre: "Regalos",
+    titulo: "Regalos y cortesías",
+    subtitulo,
+    columnas: [
+      { titulo: "Fecha y hora", clave: "created_at", tipo: "fechaHora", ancho: 17, valor: (r) => r.ventas?.created_at },
+      { titulo: "N° venta", clave: "numero", tipo: "entero", ancho: 10, valor: (r) => r.ventas?.numero },
+      { titulo: "Turno", valor: (r) => turno(r.ventas?.turno), ancho: 11 },
+      { titulo: "Cuenta / cliente", valor: (r) => r.ventas?.cliente_nombre ?? "", ancho: 24 },
+      { titulo: "Producto", clave: "nombre", ancho: 32 },
+      { titulo: "Motivo", ancho: 30, ajustar: true, valor: (r) => (r.detalle ?? "").replace(/^Regalo( · )?/, "").replaceAll('"', "") },
+      { titulo: "Cantidad", clave: "cantidad", tipo: "entero", ancho: 10 },
+      { titulo: "Precio de carta", clave: "precio_lista", tipo: "moneda", ancho: 15 },
+      { titulo: "Valor regalado", clave: "valor", tipo: "moneda", ancho: 15, valor: (r) => Number(r.precio_lista ?? 0) * r.cantidad },
+    ],
+    filas: regalos,
+    totales: ["cantidad", "valor"],
+    notas: [
+      "Los regalos no se cobran y descuentan el stock. El valor es el precio de venta de la carta: lo que se dejó de cobrar.",
+      "No se suman a los gastos: lo que costó la mercadería ya está cargado en Gastos cuando se compró.",
+    ],
   };
 }
 
@@ -150,12 +178,13 @@ export function hojaCuentas(clientes, subtitulo) {
       { titulo: "Límite de crédito", clave: "limite_credito", tipo: "moneda", ancho: 16 },
       { titulo: "Total fiado", clave: "total_cargado", tipo: "moneda", ancho: 16 },
       { titulo: "Total pagado", clave: "total_pagado", tipo: "moneda", ancho: 16 },
+      { titulo: "Deuda perdonada", clave: "total_perdonado", tipo: "moneda", ancho: 16 },
       { titulo: "Saldo adeudado", clave: "saldo", tipo: "moneda", ancho: 16 },
       { titulo: "Último movimiento", clave: "ultimo_movimiento", tipo: "fechaHora", ancho: 17 },
       { titulo: "Estado", valor: (c) => (c.activo ? "Activo" : "De baja"), ancho: 10 },
     ],
     filas: clientes,
-    totales: ["total_cargado", "total_pagado", "saldo"],
+    totales: ["total_cargado", "total_pagado", "total_perdonado", "saldo"],
   };
 }
 
@@ -179,3 +208,65 @@ export function hojaEstadoCuenta(cliente, movimientos) {
   };
 }
 
+
+// Deudas de cuentas corrientes que perdonó el dueño (no entró plata)
+export function hojaPerdones(perdones, subtitulo) {
+  return {
+    nombre: "Deudas perdonadas",
+    titulo: "Deudas perdonadas (cuentas corrientes)",
+    subtitulo,
+    columnas: [
+      { titulo: "Fecha y hora", clave: "created_at", tipo: "fechaHora", ancho: 17 },
+      { titulo: "Cliente", valor: (p) => p.clientes?.nombre ?? "", ancho: 26 },
+      { titulo: "Motivo", clave: "motivo", ancho: 36, ajustar: true },
+      { titulo: "Lo hizo", clave: "usuario", ancho: 24 },
+      { titulo: "Importe", clave: "monto", tipo: "moneda", ancho: 15 },
+    ],
+    filas: perdones,
+    totales: ["monto"],
+    notas: ["Lo perdonado no es un cobro: no entró plata a la caja. Se resta de la ganancia porque esas ventas ya se habían contado."],
+  };
+}
+
+// Vendido por producto (resumen de productosUtils.resumenPorProducto)
+export function hojaVendidoProductos(resumen, subtitulo) {
+  return {
+    nombre: "Vendido por producto",
+    titulo: "Vendido por producto",
+    subtitulo,
+    columnas: [
+      { titulo: "Producto", clave: "nombre", ancho: 32 },
+      { titulo: "Categoría", clave: "categoria", ancho: 24 },
+      { titulo: "Unidades vendidas", clave: "vendidas", tipo: "entero", ancho: 12 },
+      { titulo: "Unidades regaladas", clave: "regaladas", tipo: "entero", ancho: 12 },
+      { titulo: "Facturado", clave: "facturado", tipo: "moneda", ancho: 15 },
+      { titulo: "Precio promedio", clave: "precioPromedio", tipo: "moneda", ancho: 15 },
+      { titulo: "% de lo facturado", clave: "parte", tipo: "porcentaje", ancho: 12 },
+      { titulo: "Regalado a precio de carta", clave: "valorRegalado", tipo: "moneda", ancho: 16 },
+    ],
+    filas: resumen.productos,
+    totales: ["vendidas", "regaladas", "facturado", "valorRegalado"],
+    notas: [
+      "Solo ventas cobradas, por fecha del pedido. Las unidades regaladas no se cobran y no suman al facturado.",
+      "El facturado total es igual a las ventas cobradas del mismo período en Finanzas.",
+    ],
+  };
+}
+
+export function hojaVendidoCategorias(resumen, subtitulo) {
+  return {
+    nombre: "Vendido por categoría",
+    titulo: "Vendido por categoría",
+    subtitulo,
+    columnas: [
+      { titulo: "Categoría", clave: "categoria", ancho: 28 },
+      { titulo: "Productos distintos", clave: "productos", tipo: "entero", ancho: 12 },
+      { titulo: "Unidades vendidas", clave: "vendidas", tipo: "entero", ancho: 12 },
+      { titulo: "Unidades regaladas", clave: "regaladas", tipo: "entero", ancho: 12 },
+      { titulo: "Facturado", clave: "facturado", tipo: "moneda", ancho: 15 },
+      { titulo: "% de lo facturado", clave: "parte", tipo: "porcentaje", ancho: 12 },
+    ],
+    filas: resumen.categorias,
+    totales: ["vendidas", "regaladas", "facturado"],
+  };
+}

@@ -91,12 +91,26 @@ function FormCliente({ cliente, onCerrar, onGuardado }) {
   );
 }
 
-// Movimientos con saldo acumulado (del más viejo al más nuevo)
-function armarMovimientos(pagos) {
+// Movimientos con saldo acumulado (del más viejo al más nuevo).
+// perdones: deudas que perdonó el dueño (bajan el saldo sin que entre plata).
+function armarMovimientos(pagos, perdones = []) {
   let saldo = 0;
-  return [...pagos]
+  const lista = [...pagos, ...perdones.map((x) => ({ ...x, perdon: true }))];
+  return lista
     .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
     .map((p) => {
+      if (p.perdon) {
+        saldo -= Number(p.monto);
+        return {
+          id: p.id,
+          fecha: p.created_at,
+          concepto: `Deuda perdonada (no entró plata)${p.motivo ? ` · ${p.motivo}` : ""}`,
+          debe: 0,
+          haber: Number(p.monto),
+          saldo,
+          perdon: true,
+        };
+      }
       const debe = p.metodo === "cuenta_corriente" ? Number(p.monto) : 0;
       const haber = p.concepto === "cobro_cuenta" ? Number(p.monto) : 0;
       saldo += debe - haber;
@@ -118,7 +132,7 @@ function armarMovimientos(pagos) {
 function DetalleCuenta({ cliente, onCerrar, onCambio, onEditar }) {
   const { esDueno } = useRol();
   const { caja } = useCaja();
-  const [resultado, setResultado] = useState({ vuelta: null, pagos: [], error: null });
+  const [resultado, setResultado] = useState({ vuelta: null, pagos: [], perdones: [], error: null });
   const [vuelta, setVuelta] = useState(0);
   const [monto, setMonto] = useState("");
   const [metodo, setMetodo] = useState("efectivo");
@@ -126,21 +140,29 @@ function DetalleCuenta({ cliente, onCerrar, onCambio, onEditar }) {
   const [abierta, setAbierta] = useState(null);
   const [confirmarCierre, setConfirmarCierre] = useState(false);
   const [ocupado, setOcupado] = useState(false);
+  const [perdonando, setPerdonando] = useState(false);
+  const [perdon, setPerdon] = useState({ monto: "", motivo: "", baja: cliente.activo });
+  const [confirmarPerdon, setConfirmarPerdon] = useState(false);
 
   useEffect(() => {
     let activo = true;
-    supabase
-      .from("pagos")
-      .select("id, created_at, metodo, monto, concepto, nota, ventas(numero, created_at, total, turno, venta_items(id, cantidad, nombre, detalle, subtotal))")
-      .eq("cliente_id", cliente.id)
-      .order("created_at", { ascending: true })
-      .then(({ data, error }) => activo && setResultado({ vuelta, pagos: data ?? [], error }));
+    Promise.all([
+      supabase
+        .from("pagos")
+        .select("id, created_at, metodo, monto, concepto, nota, ventas(numero, created_at, total, turno, venta_items(id, cantidad, nombre, detalle, subtotal))")
+        .eq("cliente_id", cliente.id)
+        .order("created_at", { ascending: true }),
+      supabase.from("cuenta_perdones").select("id, created_at, monto, motivo, usuario").eq("cliente_id", cliente.id),
+    ]).then(([pagos, perdones]) => {
+      // Sin el SQL del 17/12 no existe la tabla de perdones: se muestra igual lo demás
+      if (activo) setResultado({ vuelta, pagos: pagos.data ?? [], perdones: perdones.error ? [] : perdones.data, error: pagos.error });
+    });
     return () => {
       activo = false;
     };
   }, [cliente.id, vuelta]);
 
-  const movimientos = useMemo(() => armarMovimientos(resultado.pagos), [resultado.pagos]);
+  const movimientos = useMemo(() => armarMovimientos(resultado.pagos, resultado.perdones), [resultado.pagos, resultado.perdones]);
   const saldo = movimientos.length ? movimientos[movimientos.length - 1].saldo : 0;
 
   async function cobrar(importe) {
@@ -158,6 +180,30 @@ function DetalleCuenta({ cliente, onCerrar, onCambio, onEditar }) {
     toast.success(Number(data.saldo) === 0 ? `Cuenta de ${cliente.nombre} saldada` : `Pago registrado. Saldo: ${formatearPesos(data.saldo)}`);
     setMonto("");
     setNota("");
+    setVuelta((n) => n + 1);
+    onCambio();
+  }
+
+  const montoPerdon = perdon.monto === "" ? saldo : Number(perdon.monto);
+
+  async function perdonar() {
+    setOcupado(true);
+    const { data, error } = await supabase.rpc("perdonar_deuda", {
+      cliente_id: cliente.id,
+      monto: perdon.monto === "" ? null : Number(perdon.monto),
+      motivo: perdon.motivo.trim() || null,
+      dar_de_baja: perdon.baja,
+    });
+    setOcupado(false);
+    setConfirmarPerdon(false);
+    if (error) return toast.error(mensajeDeError(error, "No se pudo perdonar la deuda."));
+    toast.success(
+      Number(data.saldo) === 0
+        ? `Deuda de ${cliente.nombre} perdonada${perdon.baja && cliente.activo ? " y cuenta dada de baja" : ""}`
+        : `Se perdonaron ${formatearPesos(data.perdonado)}. Saldo: ${formatearPesos(data.saldo)}`
+    );
+    setPerdonando(false);
+    setPerdon({ monto: "", motivo: "", baja: false });
     setVuelta((n) => n + 1);
     onCambio();
   }
@@ -256,6 +302,73 @@ function DetalleCuenta({ cliente, onCerrar, onCambio, onEditar }) {
         </div>
       )}
 
+      {saldo > 0 && esDueno && (
+        <div className="rounded-xl border border-dashed border-borde p-3">
+          {!perdonando ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-tinta-suave">¿Esta deuda no se va a cobrar nunca? Podés perdonarla: queda en cero sin inventar un pago.</p>
+              <button type="button" className="boton-secundario px-3 py-1.5 text-xs" onClick={() => setPerdonando(true)}>
+                Perdonar deuda
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p className="font-semibold">Perdonar deuda</p>
+              <p className="text-xs text-tinta-suave">
+                No entra plata a la caja. Queda anotado en el estado de cuenta, en Actividad y en Finanzas. Solo lo puede hacer el dueño.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="block">
+                  <span className="etiqueta">Cuánto perdonás</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    className="campo cifras"
+                    placeholder={`Todo: ${formatearPesos(saldo)}`}
+                    value={perdon.monto}
+                    onChange={(e) => setPerdon((x) => ({ ...x, monto: e.target.value }))}
+                  />
+                </label>
+                <label className="block">
+                  <span className="etiqueta">Motivo (opcional)</span>
+                  <input
+                    className="campo"
+                    maxLength={200}
+                    placeholder="Ej.: ganaron el partido"
+                    value={perdon.motivo}
+                    onChange={(e) => setPerdon((x) => ({ ...x, motivo: e.target.value }))}
+                  />
+                </label>
+              </div>
+              {cliente.activo && (
+                <label className="flex items-center gap-2 text-xs">
+                  <input type="checkbox" checked={perdon.baja} onChange={(e) => setPerdon((x) => ({ ...x, baja: e.target.checked }))} />
+                  Dar de baja la cuenta (sale de la lista de activos y no se le fía más)
+                </label>
+              )}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="boton-secundario" onClick={() => setPerdonando(false)} disabled={ocupado}>
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className="boton-primario"
+                  onClick={() => {
+                    if (!(montoPerdon > 0) || montoPerdon > saldo) return toast.error(`Poné un monto entre $ 0 y ${formatearPesos(saldo)}.`);
+                    setConfirmarPerdon(true);
+                  }}
+                  disabled={ocupado}
+                >
+                  Perdonar {formatearPesos(montoPerdon > 0 ? montoPerdon : 0)}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div>
         <p className="mb-2 font-semibold">Estado de cuenta</p>
         {resultado.vuelta !== vuelta ? (
@@ -307,6 +420,18 @@ function DetalleCuenta({ cliente, onCerrar, onCambio, onEditar }) {
         onConfirmar={() => cobrar(saldo)}
         onCancelar={() => setConfirmarCierre(false)}
       />
+
+      <Confirmar
+        abierto={confirmarPerdon}
+        titulo={`Perdonar la deuda de ${cliente.nombre}`}
+        mensaje={`Se perdonan ${formatearPesos(montoPerdon)} y la cuenta queda en ${formatearPesos(saldo - montoPerdon)}. No entra plata a la caja y no se puede deshacer.${
+          perdon.baja && cliente.activo ? " La cuenta se da de baja." : ""
+        }`}
+        textoConfirmar="Perdonar deuda"
+        procesando={ocupado}
+        onConfirmar={perdonar}
+        onCancelar={() => setConfirmarPerdon(false)}
+      />
     </div>
   );
 }
@@ -327,7 +452,7 @@ function FilaMovimiento({ m, abierta, onAlternar }) {
           )}
         </td>
         <td className="px-3 py-2 text-right">{m.debe ? formatearPesos(m.debe) : ""}</td>
-        <td className="px-3 py-2 text-right text-emerald-700">{m.haber ? formatearPesos(m.haber) : ""}</td>
+        <td className={`px-3 py-2 text-right ${m.perdon ? "text-regalo" : "text-emerald-700"}`}>{m.haber ? formatearPesos(m.haber) : ""}</td>
         <td className="px-3 py-2 text-right font-semibold">{formatearPesos(m.saldo)}</td>
       </tr>
       {abierta && m.venta && (

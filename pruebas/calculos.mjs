@@ -70,6 +70,12 @@ prueba("vendiendo justo el punto de equilibrio no se gana ni se pierde", () => {
   cerca(r.equilibrio * deja - r.total.fijos, 0);
   cerca(r.equilibrioPorDia * 7, r.equilibrio, "por día");
 });
+prueba("una deuda perdonada baja la ganancia, sin tocar las áreas ni el punto de equilibrio", () => {
+  const p = calcularRentabilidad({ ...datos, perdones: 12000 }, fijos, { desde: dia(2026, 12, 7), hasta: dia(2026, 12, 14) });
+  cerca(p.total.resultado, r.total.resultado - 12000, "resultado");
+  cerca(p.areas.cocina.resultado, r.areas.cocina.resultado, "cocina");
+  cerca(p.equilibrio, r.equilibrio, "equilibrio");
+});
 prueba("sin ventas no se rompe", () => {
   const v = calcularRentabilidad({ productos: [], gastos: [], cancha: { turnos: 0, minutos: 0 }, faltantes: 0, envios: 0 }, fijos, { desde: dia(2026, 12, 7), hasta: dia(2026, 12, 14) });
   cerca(v.total.resultado, -70000);

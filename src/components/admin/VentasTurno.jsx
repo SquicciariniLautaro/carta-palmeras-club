@@ -4,7 +4,7 @@ import { supabase, mensajeDeError } from "../../lib/supabase";
 import { cantidad, fechaInput, formatearFechaHora, formatearPesos, formatearPrecio } from "../../lib/formato";
 import { descargarExcel } from "../../lib/excel";
 import { hojaProductos, hojaVentas } from "../../lib/reportes";
-import { imprimirComanda, imprimirTicket, leerConfigImpresora } from "../../lib/impresion";
+import { imprimirComanda, imprimirCuenta, imprimirTicket, leerConfigImpresora } from "../../lib/impresion";
 import { IconoActualizar, IconoBasura, IconoExcel, IconoMas, IconoOjo, IconoWhatsApp } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
 import Confirmar from "../ui/Confirmar";
@@ -23,6 +23,7 @@ import {
   RANGOS,
   TURNOS,
   calcularRango,
+  estaAbierto,
   facturacionPorDia,
   hoyInput,
   idsDeKiosco,
@@ -52,13 +53,15 @@ async function obtenerVentas(turno, { desde, hasta }) {
   return data;
 }
 
-// Pedidos sin cobrar de cualquier fecha (así no se pierde ninguno de días anteriores)
+// Pedidos sin cobrar de cualquier fecha (así no se pierde ninguno de días anteriores).
+// Las cuentas que pagan al final (mesas, barra) tienen su propio panel.
 async function obtenerAbiertos(turno) {
   const { data, error } = await supabase
     .from("ventas")
     .select(COLUMNAS_VENTA)
     .eq("turno", turno)
     .in("estado", ESTADOS_ABIERTOS)
+    .eq("es_cuenta", false) // las cuentas de mesa o barra van en Cuentas abiertas
     .order("created_at", { ascending: true })
     .limit(LIMITE_ABIERTOS);
   if (error) throw error;
@@ -243,6 +246,8 @@ export default function VentasTurno({ turno, comidas, categorias = [], menuHoy, 
 
   function imprimir(venta, tipo) {
     if (tipo === "comanda") imprimirComanda(venta);
+    // Sin cobrar: sale la cuenta (lo que falta pagar); cobrada: el ticket con la forma de pago
+    else if (estaAbierto(venta)) imprimirCuenta(venta, venta.pagos ?? []);
     else imprimirTicket(venta, venta.pagos ?? []);
   }
 

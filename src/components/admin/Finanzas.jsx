@@ -4,10 +4,11 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { supabase, mensajeDeError } from "../../lib/supabase";
 import { cantidad, claveDia, fechaInput, formatearPesos, formatearPorcentaje } from "../../lib/formato";
 import { descargarExcel } from "../../lib/excel";
-import { hojaArqueos, hojaCobros, hojaCuentas, hojaGastos, hojaProductos, hojaVentas } from "../../lib/reportes";
-import { IconoAlerta, IconoExcel } from "../ui/Iconos";
+import { hojaArqueos, hojaCobros, hojaCuentas, hojaGastos, hojaPerdones, hojaProductos, hojaRegalos, hojaVendidoCategorias, hojaVendidoProductos, hojaVentas } from "../../lib/reportes";
+import { IconoAlerta, IconoExcel, IconoRegalo } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
 import { RANGOS_MES, calcularRango, hoyInput, sufijoArchivo, textoPeriodo } from "./ventasUtils";
+import { resumenPorProducto } from "./productosUtils";
 
 // Colores de las series (validados para daltonismo sobre el fondo del panel)
 const COLOR_INGRESOS = "#2a78d6";
@@ -20,7 +21,7 @@ const formatoCorto = new Intl.NumberFormat("es-AR", { style: "currency", currenc
 async function obtenerFinanzas({ desde, hasta }) {
   const desdeIso = desde.toISOString();
   const hastaIso = hasta.toISOString();
-  const [ventas, pagos, gastos, pendientes, clientes, cajas] = await Promise.all([
+  const [ventas, pagos, gastos, pendientes, clientes, cajas, regalos, perdones] = await Promise.all([
     supabase
       .from("ventas")
       .select("*, venta_items(*), pagos(metodo, monto)")
@@ -40,6 +41,22 @@ async function obtenerFinanzas({ desde, hasta }) {
     supabase.from("gastos").select("monto, vencimiento").eq("estado", "pendiente"),
     supabase.from("clientes_saldos").select("*").order("nombre"),
     supabase.from("cajas").select("*").eq("estado", "cerrada").gte("abierta_at", desdeIso).lt("abierta_at", hastaIso).order("abierta_at"),
+    // Regalos (cortesías) del período, cobrada o no la cuenta
+    supabase
+      .from("venta_items")
+      .select("id, nombre, detalle, cantidad, precio_lista, ventas!inner(numero, created_at, turno, cliente_nombre)")
+      .eq("regalo", true)
+      .gte("ventas.created_at", desdeIso)
+      .lt("ventas.created_at", hastaIso)
+      .limit(20000),
+    // Deudas de cuentas corrientes que perdonó el dueño
+    supabase
+      .from("cuenta_perdones")
+      .select("*, clientes(nombre)")
+      .gte("created_at", desdeIso)
+      .lt("created_at", hastaIso)
+      .order("created_at")
+      .limit(10000),
   ]);
   const error = [ventas, pagos, gastos, pendientes, clientes, cajas].find((r) => r.error)?.error;
   if (error) throw error;
@@ -50,6 +67,10 @@ async function obtenerFinanzas({ desde, hasta }) {
     pendientes: pendientes.data,
     clientes: clientes.data,
     cajas: cajas.data,
+    // Si todavía no se corrió el SQL nuevo, los regalos no están: no frenamos el resto
+    regalos: regalos.error ? [] : [...regalos.data].sort((a, b) => a.ventas.created_at.localeCompare(b.ventas.created_at)),
+    // Igual: sin el SQL del 17/12 no hay perdones
+    perdones: perdones.error ? [] : perdones.data,
   };
 }
 
@@ -69,9 +90,19 @@ function calcular(d) {
   const gastosPagados = suma(d.gastos.filter((g) => g.estado === "pagado"));
   const porPagar = suma(d.pendientes);
   const porCobrar = d.clientes.reduce((acc, c) => acc + Math.max(0, Number(c.saldo)), 0);
-  const ganancia = ventas - gastos;
+  const perdonado = suma(d.perdones);
+  // Lo perdonado se había contado como venta (fiada) y no se va a cobrar nunca
+  const ganancia = ventas - gastos - perdonado;
   const flujo = cobrado - gastosPagados;
   const libre = flujo - porPagar;
+  const regalado = d.regalos.reduce((acc, r) => acc + Number(r.precio_lista ?? 0) * r.cantidad, 0);
+  const porRegalo = new Map();
+  for (const r of d.regalos) {
+    const actual = porRegalo.get(r.nombre) ?? { nombre: r.nombre, unidades: 0, valor: 0 };
+    actual.unidades += r.cantidad;
+    actual.valor += Number(r.precio_lista ?? 0) * r.cantidad;
+    porRegalo.set(r.nombre, actual);
+  }
   const porCategoria = new Map();
   for (const g of d.gastos) porCategoria.set(g.categoria, (porCategoria.get(g.categoria) ?? 0) + Number(g.monto));
   return {
@@ -91,11 +122,15 @@ function calcular(d) {
     porPagar,
     vencidos: d.pendientes.filter((g) => g.vencimiento && g.vencimiento < hoyInput()).length,
     porCobrar,
+    perdonado,
     ganancia,
     margen: ventas > 0 ? ganancia / ventas : null,
     flujo,
     libre,
     categorias: [...porCategoria.entries()].sort((a, b) => b[1] - a[1]),
+    regalado,
+    unidadesRegaladas: d.regalos.reduce((acc, r) => acc + r.cantidad, 0),
+    regalos: [...porRegalo.values()].sort((a, b) => b.valor - a.valor),
   };
 }
 
@@ -171,8 +206,14 @@ function hojaResumen(r, periodo) {
       { concepto: "Gastos del período", valor: r.gastos, detalle: "Pagados y pendientes, por fecha del gasto" },
       { concepto: "   Costos fijos", valor: r.gastosFijos },
       { concepto: "   Costos variables", valor: r.gastosVariables },
-      { concepto: "GANANCIA DEL PERÍODO", valor: r.ganancia, destacado: true, detalle: "Ventas − gastos" },
+      { concepto: "Deudas perdonadas (cuentas corrientes)", valor: r.perdonado, detalle: "Ventas fiadas que no se van a cobrar" },
+      { concepto: "GANANCIA DEL PERÍODO", valor: r.ganancia, destacado: true, detalle: "Ventas − gastos − deudas perdonadas" },
       { concepto: "Margen sobre ventas", valor: r.margen ?? 0, tipo: "porcentaje" },
+      {
+        concepto: "Regalos y cortesías (a precio de carta)",
+        valor: r.regalado,
+        detalle: `${cantidad(r.unidadesRegaladas, "unidad", "unidades")} sin cobrar. Informativo: la mercadería ya está en los gastos`,
+      },
       { seccion: "Dinero (percibido)" },
       { concepto: "Cobrado en efectivo", valor: r.cobradoEfectivo, detalle: "Ventas y pagos de cuentas corrientes" },
       { concepto: "Cobrado por transferencia", valor: r.cobradoTransferencia },
@@ -189,7 +230,7 @@ function hojaResumen(r, periodo) {
 }
 
 // Finanzas: cuánto se vende, cuánto se gana y cuánto se puede gastar
-export default function Finanzas() {
+export default function Finanzas({ comidas = [], categorias = [] }) {
   const [rango, setRango] = useState("mes");
   const [desdeTexto, setDesdeTexto] = useState(() => fechaInput(new Date(new Date().getFullYear(), new Date().getMonth(), 1)));
   const [hastaTexto, setHastaTexto] = useState(hoyInput);
@@ -224,8 +265,12 @@ export default function Finanzas() {
         hojaResumen(r, periodo),
         hojaVentas(datos.ventas, sub),
         hojaProductos(datos.ventas, sub),
+        hojaVendidoProductos(resumenPorProducto(datos.ventas, comidas, categorias), sub),
+        hojaVendidoCategorias(resumenPorProducto(datos.ventas, comidas, categorias), sub),
+        hojaRegalos(datos.regalos, sub),
         hojaCobros(datos.pagos, sub),
         hojaGastos(datos.gastos, sub),
+        hojaPerdones(datos.perdones, sub),
         hojaArqueos(datos.cajas, sub),
         hojaCuentas(datos.clientes, `Saldos al ${new Date().toLocaleDateString("es-AR")}`),
       ]);
@@ -293,6 +338,7 @@ export default function Finanzas() {
               <p className={`cifras mt-1 text-4xl font-bold ${r.ganancia >= 0 ? "text-emerald-800" : "text-rojo"}`}>{formatearPesos(r.ganancia)}</p>
               <p className="mt-1 text-sm text-tinta-suave">
                 Ventas {formatearPesos(r.ventas)} − gastos {formatearPesos(r.gastos)}
+                {r.perdonado > 0 && ` − deudas perdonadas ${formatearPesos(r.perdonado)}`}
                 {r.margen != null && ` · margen ${formatearPorcentaje(r.margen)}`}
               </p>
             </div>
@@ -335,7 +381,7 @@ export default function Finanzas() {
               }
             />
             <Tarjeta titulo="Dinero que quedó" valor={formatearPesos(r.flujo)} tono={r.flujo < 0 ? "text-rojo" : ""} detalle="Lo que entró menos lo que se pagó" />
-            <Tarjeta titulo="Por cobrar (cuentas corrientes)" valor={formatearPesos(r.porCobrar)} detalle={`Fiado en el período: ${formatearPesos(r.fiado)}`} />
+            <Tarjeta titulo="Por cobrar (cuentas corrientes)" valor={formatearPesos(r.porCobrar)} detalle={`Fiado en el período: ${formatearPesos(r.fiado)}${r.perdonado > 0 ? ` · Perdonado: ${formatearPesos(r.perdonado)}` : ""}`} />
             <Tarjeta
               titulo="Por pagar (facturas pendientes)"
               valor={formatearPesos(r.porPagar)}
@@ -412,6 +458,37 @@ export default function Finanzas() {
             )}
           </div>
 
+          <div className="tarjeta p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold">
+                  <IconoRegalo className="size-4 text-regalo" /> Regalos y cortesías
+                </h2>
+                <p className="cifras mt-1 text-2xl font-bold text-regalo">{formatearPesos(r.regalado)}</p>
+                <p className="text-xs text-tinta-suave">
+                  {cantidad(r.unidadesRegaladas, "unidad regalada", "unidades regaladas")} en el período, a precio de carta (lo que se dejó de cobrar)
+                  {r.ventas > 0 && r.regalado > 0 && ` · ${formatearPorcentaje(r.regalado / r.ventas)} de lo vendido`}
+                </p>
+              </div>
+              {r.regalos.length > 0 && (
+                <ul className="cifras min-w-56 flex-1 space-y-1 text-sm sm:max-w-md">
+                  {r.regalos.slice(0, 5).map((x) => (
+                    <li key={x.nombre} className="flex justify-between gap-2">
+                      <span className="truncate">
+                        <strong>{x.unidades}x</strong> {x.nombre}
+                      </span>
+                      <span className="shrink-0">{formatearPesos(x.valor)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <p className="mt-2 text-xs text-tinta-suave">
+              Se anotan desde Cuentas abiertas o Cancha (botón Regalo) y descuentan el stock. No se restan otra vez de la ganancia: lo que costó la
+              mercadería ya está en Gastos. El detalle está en el Excel, hoja Regalos.
+            </p>
+          </div>
+
           <div className="grid gap-3 lg:grid-cols-2">
             <div className="tarjeta p-4">
               <h2 className="mb-3 text-sm font-semibold">En qué se va la plata</h2>
@@ -439,7 +516,7 @@ export default function Finanzas() {
             <div className="tarjeta space-y-2 p-4 text-sm">
               <h2 className="text-sm font-semibold">Cómo leer estos números</h2>
               <p>
-                <strong>Ganancia:</strong> lo que vendiste menos lo que gastaste en el período. Incluye lo vendido a cuenta corriente y las facturas que todavía no pagaste.
+                <strong>Ganancia:</strong> lo que vendiste menos lo que gastaste en el período. Incluye lo vendido a cuenta corriente y las facturas que todavía no pagaste. Si perdonaste deudas de cuentas corrientes, también se restan.
               </p>
               <p>
                 <strong>Dinero que quedó:</strong> la plata que realmente entró (efectivo y transferencias, incluidos los pagos de cuentas corrientes) menos los gastos que ya pagaste.

@@ -5,7 +5,8 @@
 #   1. Busca Google Chrome.
 #   2. Pregunta cuál es la ticketera y la deja como impresora predeterminada.
 #   3. Intenta activar en el driver "Corte al final del documento" (o el corte que tenga);
-#      si el driver no lo deja, abre sus Preferencias para elegirlo a mano.
+#      si el driver no tiene esa opción (el genérico POS-80), instala el "cortador": un
+#      programita escondido que le manda la orden de corte a la ticketera después de cada comanda.
 #   4. Crea el acceso directo "Panel Palmeras" en el escritorio: abre el panel en una
 #      ventana propia de Chrome que imprime sin el cuadro de diálogo (--kiosk-printing)
 #      y deja sonar el aviso de pedido sin tocar la pantalla antes.
@@ -143,14 +144,162 @@ try {
 } catch {
   Info ('(El driver no deja cambiar el corte desde acá: ' + $_.Exception.Message + ')')
 }
-if (-not $cortaSola) {
-  Ojo 'El corte hay que elegirlo a mano, una sola vez. Se abre la ventana de Preferencias de la ticketera:'
-  Info '- Buscá la opción de corte: Corte de papel, Paper Cut, Cutter o Cut Mode'
-  Info '  (a veces está adentro de "Opciones avanzadas" o en la pestaña "Device Settings").'
-  Info '- Elegí "Corte al final del documento" (Cut at end of document) o "Corte parcial".'
-  Info '- Tocá Aplicar y Aceptar. Si no aparece ninguna opción de corte, falta el driver de la marca.'
-  Hacer 'Abrir las Preferencias de impresión de la ticketera' {
-    Start-Process -FilePath 'rundll32.exe' -ArgumentList ('printui.dll,PrintUIEntry /e /n "' + $ticketera + '"') -Wait
+# El driver genérico "POS-80" muchas veces no trae ninguna opción de corte. Para eso queda
+# el "cortador": un programita que corre escondido en esta computadora y, cuando el panel
+# termina de imprimir, le manda a la ticketera la orden de corte (ESC/POS) directamente,
+# igual que el programa de comandas que usaban antes.
+$instalarCortador = $true
+if ($cortaSola) {
+  Info 'El driver ya corta solo. Si al imprimir la prueba no corta, volvé a abrir el instalador y respondé S.'
+  $instalarCortador = (Preguntar 'Instalar igual el cortador? (S/N, Enter = N)' 'N') -match '^[sS]'
+}
+$carpetaCortador = Join-Path $env:LOCALAPPDATA 'PanelPalmeras'
+$cortador = Join-Path $carpetaCortador 'cortador.ps1'
+$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$argumentosCortador = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $cortador + '"'
+# Lo que arranca solo al prender la computadora va en el registro (Run) y no en la carpeta
+# Inicio: en algunas computadoras esa carpeta no está donde Windows dice o no deja escribir.
+$arranque = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$inicioViejo = Join-Path ([Environment]::GetFolderPath('Startup')) 'Cortador Palmeras.lnk'
+$origenPanel = ([Uri]$PANEL).GetLeftPart([UriPartial]::Authority)
+
+# Si ya estaba corriendo (instalación anterior), se cierra para poner el nuevo
+$viejos = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*cortador.ps1*' })
+if ($viejos.Count -gt 0) {
+  Hacer 'Cerrar el cortador que estaba corriendo' { $viejos | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1 }
+}
+
+if ($instalarCortador) {
+  $codigoCortador = @'
+# Cortador Palmeras: corta el papel de la ticketera después de cada comanda del panel.
+# Lo instala "Instalar Panel Palmeras.bat" y se abre solo, escondido, al prender la computadora.
+# Escucha solo en esta computadora (127.0.0.1) y solo le contesta al panel.
+$ErrorActionPreference = 'Stop'
+$TICKETERA = '__TICKETERA__'
+$ORIGEN = '__ORIGEN__'
+$PUERTO = 17580
+
+$unico = $false
+$candado = [System.Threading.Mutex]::new($true, 'CortadorPalmeras', [ref]$unico)
+if (-not $unico) { exit }
+
+Add-Type -AssemblyName System.Printing
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class TicketeraCruda {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public class DocInfo { public string pDocName; public string pOutputFile; public string pDatatype; }
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinter(string nombre, out IntPtr h, IntPtr d);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool ClosePrinter(IntPtr h);
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern int StartDocPrinter(IntPtr h, int nivel, [In] DocInfo info);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool EndDocPrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool StartPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool EndPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool WritePrinter(IntPtr h, byte[] datos, int largo, out int escritos);
+  public static void Enviar(string impresora, byte[] datos) {
+    IntPtr h;
+    if (!OpenPrinter(impresora, out h, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    try {
+      DocInfo info = new DocInfo();
+      info.pDocName = "Corte Palmeras";
+      info.pDatatype = "RAW";
+      if (StartDocPrinter(h, 1, info) == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+      try {
+        StartPagePrinter(h);
+        int escritos;
+        if (!WritePrinter(h, datos, datos.Length, out escritos)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        EndPagePrinter(h);
+      } finally { EndDocPrinter(h); }
+    } finally { ClosePrinter(h); }
+  }
+}
+"@
+
+function Trabajos {
+  $servidor = New-Object System.Printing.LocalPrintServer
+  try {
+    $cola = $servidor.GetPrintQueue($TICKETERA)
+    @($cola.GetPrintJobInfoCollection() | ForEach-Object { [pscustomobject]@{ Armando = [bool]$_.IsSpooling } })
+  } finally { $servidor.Dispose() }
+}
+
+# Espera a que Chrome termine de mandar la comanda a la cola de Windows y recién ahí
+# manda el corte: así sale después de la comanda y no antes.
+function Cortar {
+  $limite = (Get-Date).AddSeconds(3)
+  while ((Get-Date) -lt $limite -and @(Trabajos).Count -eq 0) { Start-Sleep -Milliseconds 150 }
+  $limite = (Get-Date).AddSeconds(20)
+  while ((Get-Date) -lt $limite -and @(Trabajos | Where-Object { $_.Armando }).Count -gt 0) { Start-Sleep -Milliseconds 150 }
+  # ESC d 3: avanza 3 renglones · GS V 1: corte parcial (si la cuchilla solo hace corte total, hace ese)
+  [TicketeraCruda]::Enviar($TICKETERA, [byte[]](0x1B, 0x64, 0x03, 0x1D, 0x56, 0x01))
+}
+
+$escucha = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $PUERTO)
+$escucha.Start()
+while ($true) {
+  $cliente = $escucha.AcceptTcpClient()
+  try {
+    $cliente.ReceiveTimeout = 5000
+    $flujo = $cliente.GetStream()
+    $lector = New-Object System.IO.StreamReader($flujo, [System.Text.Encoding]::ASCII)
+    $partes = "$($lector.ReadLine())".Split(' ')
+    $origen = ''
+    while ($true) {
+      $linea = $lector.ReadLine()
+      if ([string]::IsNullOrEmpty($linea)) { break }
+      if ($linea -match '^Origin:\s*(.+)$') { $origen = $Matches[1].Trim() }
+    }
+    $metodo = $partes[0]
+    $ruta = if ($partes.Count -gt 1) { $partes[1] } else { '/' }
+    $estado = '200 OK'
+    $respuesta = @{ ok = $true; ticketera = $TICKETERA }
+    if ($origen -and $origen -ne $ORIGEN) {
+      $estado = '403 Forbidden'; $respuesta = @{ ok = $false; error = 'origen' }
+    } elseif ($metodo -eq 'OPTIONS') {
+      $respuesta = @{ ok = $true }
+    } elseif ($ruta -like '/cortar*') {
+      try { Cortar } catch { $estado = '500 Internal Server Error'; $respuesta = @{ ok = $false; error = $_.Exception.Message } }
+    } elseif ($ruta -notlike '/estado*') {
+      $estado = '404 Not Found'; $respuesta = @{ ok = $false }
+    }
+    $cuerpo = [System.Text.Encoding]::UTF8.GetBytes(($respuesta | ConvertTo-Json -Compress))
+    $cabecera = "HTTP/1.1 $estado`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($cuerpo.Length)`r`n" +
+      "Access-Control-Allow-Origin: $ORIGEN`r`nAccess-Control-Allow-Methods: GET, OPTIONS`r`nAccess-Control-Allow-Headers: *`r`n" +
+      "Access-Control-Allow-Private-Network: true`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes($cabecera)
+    $flujo.Write($bytes, 0, $bytes.Length)
+    $flujo.Write($cuerpo, 0, $cuerpo.Length)
+    $flujo.Flush()
+  } catch {
+  } finally {
+    $cliente.Close()
+  }
+}
+'@
+  $codigoCortador = $codigoCortador.Replace('__TICKETERA__', $ticketera.Replace("'", "''")).Replace('__ORIGEN__', $origenPanel)
+
+  Hacer ('Guardar el cortador en ' + $cortador) {
+    New-Item -ItemType Directory -Force -Path $carpetaCortador | Out-Null
+    [System.IO.File]::WriteAllText($cortador, $codigoCortador, (New-Object System.Text.UTF8Encoding($true)))
+  }
+  Hacer 'Que el cortador se abra solo (escondido) al prender la computadora' {
+    try {
+      Set-ItemProperty -Path $arranque -Name 'CortadorPalmeras' -Value ('"' + $powershell + '" ' + $argumentosCortador)
+      Remove-Item -LiteralPath $inicioViejo -Force -ErrorAction SilentlyContinue
+    } catch {
+      Ojo ('No pude dejarlo para que arranque solo: ' + $_.Exception.Message)
+      Info 'Funciona igual hasta que apagues la computadora; después volvé a abrir este instalador.'
+    }
+  }
+  Hacer 'Prender el cortador ahora' { Start-Process -FilePath $powershell -ArgumentList $argumentosCortador -WindowStyle Hidden }
+  Bien 'Cortador instalado: después de cada comanda la ticketera corta el papel'
+  Info 'La primera vez que imprimas, Chrome puede preguntar si el panel puede usar "apps y dispositivos'
+  Info 'de esta computadora" (o "red local"): tocá PERMITIR. Es el permiso para hablar con el cortador.'
+} else {
+  Hacer 'Quitar el cortador (el driver ya corta)' {
+    Remove-ItemProperty -Path $arranque -Name 'CortadorPalmeras' -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $inicioViejo -Force -ErrorAction SilentlyContinue
   }
 }
 
@@ -159,7 +308,10 @@ Titulo '5. El acceso directo "Panel Palmeras"'
 # --kiosk-printing: imprime sin el cuadro de Chrome · --user-data-dir: un Chrome aparte, así funciona
 # aunque el Chrome de siempre esté abierto · --app: ventana propia · --autoplay-policy: suena sin tocar antes
 $argumentos = '--kiosk-printing --autoplay-policy=no-user-gesture-required --user-data-dir="' + $PERFIL + '" --app=' + $PANEL
-$atajo = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Panel Palmeras.lnk'
+# El acceso directo se arma primero en una carpeta propia (siempre se puede escribir) y después
+# se copia al escritorio. Antes se guardaba directo en el escritorio y en algunas computadoras
+# (escritorio en OneDrive, carpeta protegida) no quedaba y el instalador se cortaba.
+$atajo = Join-Path $carpetaCortador 'Panel Palmeras.lnk'
 
 # Si la ventana del panel ya estaba abierta, hay que cerrarla para que tome los permisos nuevos
 $abiertos = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*PanelPalmeras*' })
@@ -192,7 +344,8 @@ Hacer 'Dejar la ticketera elegida en la ventana del panel' {
   }
 }
 
-Hacer ('Crear el acceso directo en ' + $atajo) {
+Hacer 'Crear el acceso directo "Panel Palmeras"' {
+  New-Item -ItemType Directory -Force -Path $carpetaCortador | Out-Null
   $shell = New-Object -ComObject WScript.Shell
   $acceso = $shell.CreateShortcut($atajo)
   $acceso.TargetPath = $chrome
@@ -202,14 +355,53 @@ Hacer ('Crear el acceso directo en ' + $atajo) {
   $acceso.Description = 'Panel de Las Palmeras Club: imprime la comanda sola'
   $acceso.Save()
 }
-Bien 'Acceso directo "Panel Palmeras" en el escritorio'
+
+# Todas las formas de preguntarle a Windows dónde está el escritorio (no siempre coinciden)
+$escritorios = @()
+try { $escritorios += (New-Object -ComObject Shell.Application).Namespace(0x10).Self.Path } catch { }
+try { $escritorios += [Environment]::GetFolderPath('Desktop') } catch { }
+try { $escritorios += (New-Object -ComObject WScript.Shell).SpecialFolders.Item('Desktop') } catch { }
+$escritorios = @($escritorios | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique)
+$enEscritorio = $false
+if ($PRUEBA) {
+  Hacer ('Copiar el acceso directo a: ' + ($escritorios -join ' | ')) { }
+  $enEscritorio = $true
+} elseif (Test-Path -LiteralPath $atajo) {
+  foreach ($carpeta in $escritorios) {
+    try {
+      $destino = Join-Path $carpeta 'Panel Palmeras.lnk'
+      Copy-Item -LiteralPath $atajo $destino -Force
+      if (Test-Path -LiteralPath $destino) { $enEscritorio = $true }
+    } catch { }
+  }
+}
+if ($enEscritorio) {
+  Bien 'Acceso directo "Panel Palmeras" en el escritorio'
+} elseif (Test-Path -LiteralPath $atajo) {
+  Ojo 'Windows no me dejó poner el acceso directo en el escritorio.'
+  Info 'Se abre una carpeta con "Panel Palmeras" marcado: arrastralo al escritorio (o click derecho -> Anclar a la barra de tareas).'
+  Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $atajo + '"')
+} else {
+  Ojo 'No pude crear el acceso directo. Hacelo a mano con el paso 3 de la guía del panel (Ticketera).'
+}
 
 $alPrender = Preguntar 'Querés que el panel se abra solo al prender la computadora? (S/N, Enter = S)' 'S'
+$panelViejo = Join-Path ([Environment]::GetFolderPath('Startup')) 'Panel Palmeras.lnk'
 if ($alPrender -notmatch '^[nN]') {
   Hacer 'Abrir el panel solo al prender la computadora' {
-    Copy-Item -LiteralPath $atajo (Join-Path ([Environment]::GetFolderPath('Startup')) 'Panel Palmeras.lnk') -Force
+    try {
+      Set-ItemProperty -Path $arranque -Name 'PanelPalmeras' -Value ('"' + $chrome + '" ' + $argumentos)
+      Remove-Item -LiteralPath $panelViejo -Force -ErrorAction SilentlyContinue
+      Bien 'Se va a abrir solo al prender la computadora'
+    } catch {
+      Ojo ('No pude dejarlo para que se abra solo: ' + $_.Exception.Message)
+    }
   }
-  Bien 'Se va a abrir solo al prender la computadora'
+} else {
+  Hacer 'Que el panel no se abra solo' {
+    Remove-ItemProperty -Path $arranque -Name 'PanelPalmeras' -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $panelViejo -Force -ErrorAction SilentlyContinue
+  }
 }
 
 # ---------------------------------------------------------------------------
