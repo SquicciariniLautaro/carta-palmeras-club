@@ -23,7 +23,7 @@ export default function Rentabilidad({ comidas, categorias, onCambioStock }) {
         <h1 className="text-xl font-semibold">Rentabilidad</h1>
         <p className="text-sm text-tinta-suave">Qué te deja la cocina, las bebidas y la cancha después de pagar lo que cuesta cada una.</p>
       </div>
-      <nav className="sin-scrollbar flex gap-1 overflow-x-auto rounded-xl bg-borde/50 p-1" aria-label="Secciones de Rentabilidad">
+      <nav className="flex flex-wrap gap-1 rounded-xl bg-borde/50 p-1" aria-label="Secciones de Rentabilidad">
         {PESTANAS.map((p) => (
           <button
             key={p.id}
