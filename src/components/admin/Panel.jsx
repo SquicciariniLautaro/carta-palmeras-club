@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { supabase, mensajeDeError } from "../../lib/supabase";
 import { formatearPrecio } from "../../lib/formato";
@@ -14,6 +14,8 @@ import {
   IconoBolsa,
   IconoCaja,
   IconoCampana,
+  IconoFlechaAbajo,
+  IconoFlechaArriba,
   IconoGrafico,
   IconoImpresora,
   IconoLibreta,
@@ -92,6 +94,8 @@ function EstadoCaja({ onIr }) {
 function PanelContenido({ sesion, rol }) {
   const [seccion, setSeccion] = useState("noche");
   const [subTurno, setSubTurno] = useState("ventas");
+  const [verTodas, setVerTodas] = useState(false); // en el celular, la barra desplegada
+  const barraRef = useRef(null);
   const [datos, setDatos] = useState({ categorias: [], comidas: [], horarios: [] });
   const [estado, setEstado] = useState("cargando");
   const [permisoAvisos, setPermisoAvisos] = useState(() => (avisosDisponibles() ? Notification.permission : "denied"));
@@ -220,7 +224,15 @@ function PanelContenido({ sesion, rol }) {
   function irA(id, sub = "ventas") {
     setSeccion(id);
     setSubTurno(sub);
+    setVerTodas(false);
   }
+
+  // En el celular la barra se desliza: la sección abierta siempre queda a la vista
+  useEffect(() => {
+    const barra = barraRef.current;
+    const activa = barra?.querySelector('[aria-selected="true"]');
+    if (activa) barra.scrollTo({ left: activa.offsetLeft - barra.offsetLeft - (barra.clientWidth - activa.offsetWidth) / 2 });
+  }, [seccion, verTodas]);
 
   return (
     <div className="min-h-dvh">
@@ -260,38 +272,62 @@ function PanelContenido({ sesion, rol }) {
             </button>
           </div>
         </div>
-        <nav className="sin-scrollbar mx-auto flex max-w-7xl gap-1 overflow-x-auto px-4" role="tablist" aria-label="Secciones del panel">
-          {secciones.map(({ id, nombre, Icono }) => {
-            const cantidad = id === "noche" || id === "mediodia" ? enCurso(id) : id === "cuentas_abiertas" ? cuentasAbiertas : 0;
-            const alerta = id === "noche" && nuevosSinConfirmar > 0;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={seccion === id}
-                onClick={() => irA(id)}
-                className={`flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition ${
-                  seccion === id ? "border-palmera text-tinta" : "border-transparent text-tinta-suave hover:text-tinta"
-                }`}
-              >
-                <Icono className="size-4" />
-                {nombre}
-                {cantidad > 0 && (
-                  <span
-                    className={`grid min-w-6 place-items-center rounded-full px-1.5 py-0.5 text-xs font-bold text-white ${
-                      alerta ? "animate-respirar bg-brasa" : id === "noche" ? "bg-noche" : id === "cuentas_abiertas" ? "bg-cuenta" : "bg-mediodia"
+        {/* En la PC se ven todas las secciones, en los renglones que hagan falta.
+            En el celular va en un renglón que se desliza, con un botón que las muestra todas. */}
+        <div className="mx-auto flex max-w-7xl items-start px-4">
+          <nav
+            id="secciones-panel"
+            ref={barraRef}
+            className={`sin-scrollbar flex min-w-0 flex-1 gap-x-1 md:flex-wrap ${verTodas ? "flex-wrap" : "overflow-x-auto"}`}
+            role="tablist"
+            aria-label="Secciones del panel"
+          >
+            {secciones.map(({ id, nombre, Icono, soloDueno }, i) => {
+              const cantidad = id === "noche" || id === "mediodia" ? enCurso(id) : id === "cuentas_abiertas" ? cuentasAbiertas : 0;
+              const alerta = id === "noche" && nuevosSinConfirmar > 0;
+              // Lo del día a día arriba; lo que es solo del dueño empieza en otro renglón
+              const corte = soloDueno && !secciones[i - 1]?.soloDueno;
+              return (
+                <Fragment key={id}>
+                  {corte && <span role="presentation" className="hidden basis-full md:block" />}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={seccion === id}
+                    onClick={() => irA(id)}
+                    className={`flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition ${
+                      seccion === id ? "border-palmera text-tinta" : "border-transparent text-tinta-suave hover:text-tinta"
                     }`}
-                    aria-label={id === "cuentas_abiertas" ? `${cantidad} cuentas de mesa o barra abiertas` : `${cantidad} pedidos en curso`}
-                    title={id === "cuentas_abiertas" ? `${cantidad} cuentas de mesa o barra abiertas` : `${cantidad} pedidos en curso`}
                   >
-                    {cantidad}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+                    <Icono className="size-4" />
+                    {nombre}
+                    {cantidad > 0 && (
+                      <span
+                        className={`grid min-w-6 place-items-center rounded-full px-1.5 py-0.5 text-xs font-bold text-white ${
+                          alerta ? "animate-respirar bg-brasa" : id === "noche" ? "bg-noche" : id === "cuentas_abiertas" ? "bg-cuenta" : "bg-mediodia"
+                        }`}
+                        aria-label={id === "cuentas_abiertas" ? `${cantidad} cuentas de mesa o barra abiertas` : `${cantidad} pedidos en curso`}
+                        title={id === "cuentas_abiertas" ? `${cantidad} cuentas de mesa o barra abiertas` : `${cantidad} pedidos en curso`}
+                      >
+                        {cantidad}
+                      </span>
+                    )}
+                  </button>
+                </Fragment>
+              );
+            })}
+          </nav>
+          <button
+            type="button"
+            className="ml-2 flex shrink-0 items-center gap-1 border-l border-borde py-2.5 pl-3 text-sm font-semibold text-tinta md:hidden"
+            aria-expanded={verTodas}
+            aria-controls="secciones-panel"
+            onClick={() => setVerTodas((v) => !v)}
+          >
+            {verTodas ? "Cerrar" : "Ver todas"}
+            {verTodas ? <IconoFlechaArriba className="size-4" /> : <IconoFlechaAbajo className="size-4" />}
+          </button>
+        </div>
       </header>
 
       {nuevosSinConfirmar > 0 && (
