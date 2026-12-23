@@ -517,6 +517,15 @@ await prueba("vender guarda el costo de cada variante", async () => {
   igual(`${dif("Doble", "ventas")} ${dif("Doble", "costo")}`, "22000 7000", "2 dobles");
   igual(`${dif("Simple", "ventas")} ${dif("Simple", "costo")}`, "7500 1900", "1 simple");
 });
+await prueba("una bebida vendida al mediodía sale de la misma heladera y cuenta como kiosco", async () => {
+  const antes = await stock(COCA);
+  const v = await datos();
+  await como(EMPLEADO, () => q("select registrar_venta_local($1::jsonb, 'mediodia', null, null, $2::jsonb)", [J([{ comida_id: COCA, cantidad: 2 }]), J(EFECTIVO)]));
+  igual(antes - (await stock(COCA)), 2, "stock");
+  const d = (await datos()).productos.filter((p) => p.nombre === "Coca-Cola 500 ml");
+  igual(d.map((p) => p.area).join(), "kiosco", "área");
+  igual(d[0].unidades - linea(v, "Coca-Cola 500 ml").unidades, 2, "unidades");
+});
 await prueba("si después sube la carne, lo ya vendido no cambia y lo nuevo sí", async () => {
   const antes = linea(await datos(), "Burguer Cheese", "Doble");
   await como(DUENO, () => q("update insumos set costo = 10000 where id = $1", [ins["Carne picada"]]));

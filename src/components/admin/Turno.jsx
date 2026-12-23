@@ -9,7 +9,7 @@ import MenuDia from "./MenuDia";
 import VentasTurno from "./VentasTurno";
 import Stock from "./Stock";
 import { useRol } from "../../hooks/useRol";
-import { TURNOS } from "./ventasUtils";
+import { TURNOS, idsDeKiosco } from "./ventasUtils";
 
 // soloDueno: el empleado no la ve (la base tampoco lo deja cambiar)
 const SUBSECCIONES = {
@@ -41,6 +41,13 @@ export default function Turno({ turno, datos, cargando, enCurso, actualizacion, 
 
   const categorias = useMemo(() => datos.categorias.filter((c) => (c.turno ?? "noche") === turno), [datos.categorias, turno]);
   const comidas = useMemo(() => datos.comidas.filter((c) => (c.turno ?? "noche") === turno), [datos.comidas, turno]);
+  // Las bebidas y golosinas salen de la misma heladera en los dos turnos: están
+  // cargadas una sola vez y se venden (y se descuentan) igual desde cualquiera.
+  const comidasVenta = useMemo(() => {
+    const kiosco = idsDeKiosco(datos.categorias, datos.comidas);
+    return datos.comidas.filter((c) => (c.turno ?? "noche") === turno || kiosco.has(c.id));
+  }, [datos.categorias, datos.comidas, turno]);
+  const categoriasStock = useMemo(() => datos.categorias.filter((c) => (c.turno ?? "noche") === turno || c.controla_stock), [datos.categorias, turno]);
   const horarios = useMemo(() => datos.horarios.filter((h) => (h.turno ?? "noche") === turno), [datos.horarios, turno]);
 
   // Platos del menú de hoy: salen primero en la venta en caja del mediodía
@@ -100,7 +107,7 @@ export default function Turno({ turno, datos, cargando, enCurso, actualizacion, 
       </nav>
 
       {sub === "stock" ? (
-        <Stock turno={turno} comidas={comidas} categorias={categorias} cargando={cargando} actualizacion={actualizacion} onCambio={onRecargarDatos} />
+        <Stock comidas={comidasVenta} categorias={categoriasStock} cargando={cargando} actualizacion={actualizacion} onCambio={onRecargarDatos} />
       ) : sub === "comidas" ? (
         <ListaComidas turno={turno} comidas={comidas} categorias={categorias} cargando={cargando} onCambio={onRecargarDatos} />
       ) : sub === "categorias" ? (
@@ -112,8 +119,8 @@ export default function Turno({ turno, datos, cargando, enCurso, actualizacion, 
       ) : (
         <VentasTurno
           turno={turno}
-          comidas={comidas}
-          categorias={categorias}
+          comidas={comidasVenta}
+          categorias={datos.categorias}
           menuHoy={menuHoy}
           actualizacion={actualizacion}
           onCambio={onCambioVentas}

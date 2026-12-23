@@ -260,7 +260,7 @@ export default function ControlStock({ onCambio }) {
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-tinta-suave">Las compras se cargan en Venta noche o Venta mediodía → Stock → Cargar mercadería.</p>
+          <p className="text-xs text-tinta-suave">Las compras se cargan en Venta noche o Venta mediodía → Stock → Cargar mercadería: es el mismo stock.</p>
         </>
       )}
     </section>

@@ -258,9 +258,10 @@ function OtrasCategorias({ categorias, comidas, abierto, onCambio }) {
   );
 }
 
-// Stock de kiosco del turno (bebidas, golosinas, snacks…): lo que hay, avisos,
-// carga de mercadería, ajustes (dueño) e historial de movimientos.
-export default function Stock({ turno, comidas, categorias, cargando, actualizacion = 0, onCambio }) {
+// Stock de kiosco (bebidas, golosinas, snacks…): lo que hay, avisos, carga de
+// mercadería, ajustes (dueño) e historial de movimientos. Es el mismo para la
+// noche y el mediodía.
+export default function Stock({ comidas, categorias, cargando, actualizacion = 0, onCambio }) {
   const { esDueno } = useRol();
   const [cargar, setCargar] = useState(null); // null | { inicial }
   const [ajustar, setAjustar] = useState(null);
@@ -304,8 +305,8 @@ export default function Stock({ turno, comidas, categorias, cargando, actualizac
   };
 
   function exportar() {
-    const titulo = `Stock ${turno === "noche" ? "noche" : "mediodía"}`;
-    descargarExcel(`stock-${turno}-${new Date().toISOString().slice(0, 10)}`, [
+    const titulo = "Stock de kiosco";
+    descargarExcel(`stock-${new Date().toISOString().slice(0, 10)}`, [
       {
         nombre: "Stock",
         titulo,
@@ -344,7 +345,7 @@ export default function Stock({ turno, comidas, categorias, cargando, actualizac
     return (
       <div className="mx-auto max-w-lg space-y-3">
         <div className="tarjeta p-6 text-center text-sm text-tinta-suave">
-          <p className="font-semibold text-tinta">Todavía no hay productos con stock en este turno.</p>
+          <p className="font-semibold text-tinta">Todavía no hay productos con stock.</p>
           <p className="mt-1">
             Solo llevan stock las categorías marcadas como <strong>Kiosco</strong> (bebidas, golosinas, snacks…).
             {esDueno ? " Elegí abajo cuáles." : " Las marca el dueño."}
@@ -360,7 +361,7 @@ export default function Stock({ turno, comidas, categorias, cargando, actualizac
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Stock de kiosco</h1>
-          <p className="text-sm text-tinta-suave">Cada venta lo descuenta sola. Cuando llega mercadería, cargala acá.</p>
+          <p className="text-sm text-tinta-suave">Es el mismo para la noche y el mediodía. Cada venta lo descuenta sola; cuando llega mercadería, cargala acá.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="boton-secundario" onClick={exportar}>

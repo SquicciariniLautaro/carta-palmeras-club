@@ -34,7 +34,8 @@ function Contenido({ destino, comidas, categorias, onCerrar, onListo }) {
   // Todas las entradas (de las dos cartas): una cuenta puede tener cosas de las dos
   const todas = useMemo(() => entradasDeComidas(comidas), [comidas]);
   const porValor = useMemo(() => new Map(todas.map((e) => [e.valor, e])), [todas]);
-  const deLaCarta = useMemo(() => todas.filter((e) => (e.comida.turno ?? "noche") === carta), [todas, carta]);
+  // Las bebidas y golosinas son las mismas para las dos cartas (una sola heladera)
+  const deLaCarta = useMemo(() => todas.filter((e) => (e.comida.turno ?? "noche") === carta || kiosco.has(e.comida.id)), [todas, carta, kiosco]);
   // Botones rápidos: bebidas y golosinas disponibles de la carta elegida
   const rapidos = useMemo(() => deLaCarta.filter((e) => kiosco.has(e.comida.id) && e.comida.activo).slice(0, 15), [deLaCarta, kiosco]);
   const encontradas = useMemo(() => {

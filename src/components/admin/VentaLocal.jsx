@@ -132,7 +132,7 @@ function Contenido({ turno, comidas, kiosco, menuHoy, onCerrar, onRegistrada }) 
           <input
             type="search"
             className="campo pl-9"
-            placeholder={`Buscar en la carta de ${TURNOS[turno].corto.toLowerCase()}…`}
+            placeholder={turno === "mediodia" ? "Buscar plato o bebida…" : "Buscar comida o bebida…"}
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
           />
