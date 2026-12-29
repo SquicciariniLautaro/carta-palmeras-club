@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { supabase, mensajeDeError } from "../../lib/supabase";
 import { formatearPrecio } from "../../lib/formato";
@@ -6,52 +6,46 @@ import { prepararSonido, sonarAviso } from "../../lib/sonido";
 import { EVENTO_MODO, imprimirComanda, leerConfigImpresora, leerModoImpresion } from "../../lib/impresion";
 import { usePedidosEnVivo } from "../../hooks/usePedidosEnVivo";
 import { useCaja } from "../../hooks/useCaja";
+import { PromosContext } from "../../hooks/usePromos";
 import { RolContext } from "../../hooks/useRol";
+import { COLUMNAS_PROMO } from "../../lib/promos";
 import Logo from "../ui/Logo";
+import Modal from "../ui/Modal";
 import {
   IconoAlerta,
-  IconoBilletera,
-  IconoBolsa,
   IconoCaja,
   IconoCampana,
   IconoFlechaAbajo,
   IconoFlechaArriba,
+  IconoBolsa,
   IconoGrafico,
   IconoImpresora,
   IconoLibreta,
-  IconoLuna,
-  IconoPelota,
   IconoReloj,
   IconoRentabilidad,
-  IconoSol,
   IconoVaso,
 } from "../ui/Iconos";
 import CajaProvider from "./CajaProvider";
-import Turno from "./Turno";
+import Ventas from "./Ventas";
 import Caja from "./Caja";
+import CargarMercaderia from "./CargarMercaderia";
 import CuentasCorrientes from "./CuentasCorrientes";
-import Gastos from "./Gastos";
 import Finanzas from "./Finanzas";
 import Rentabilidad from "./Rentabilidad";
 import ConfigImpresora from "./ConfigImpresora";
-import Cancha from "./Cancha";
 import CuentasAbiertas from "./CuentasAbiertas";
 import Actividad from "./Actividad";
-import VendidoPorProducto from "./VendidoPorProducto";
 import { conStockBajo, idsDeKiosco, necesitaCocina } from "./ventasUtils";
 
-// soloDueno: los empleados no la ven (la base tampoco les deja leer los gastos)
+// La caja va primera: sin caja abierta no se puede cobrar.
+// soloDueno: los empleados no la ven (la base tampoco les deja leer esos datos)
 const SECCIONES = [
-  { id: "noche", nombre: "Venta noche", Icono: IconoLuna },
-  { id: "mediodia", nombre: "Venta mediodía", Icono: IconoSol },
-  { id: "cuentas_abiertas", nombre: "Cuentas abiertas", Icono: IconoVaso },
-  { id: "cancha", nombre: "Cancha", Icono: IconoPelota },
   { id: "caja", nombre: "Caja", Icono: IconoCaja },
+  { id: "ventas", nombre: "Ventas", Icono: IconoBolsa },
+  { id: "cuentas_abiertas", nombre: "Cuentas abiertas", Icono: IconoVaso },
   { id: "cuentas", nombre: "Cuentas corrientes", Icono: IconoLibreta },
-  { id: "gastos", nombre: "Gastos y costos", Icono: IconoBilletera, soloDueno: true },
-  { id: "finanzas", nombre: "Finanzas", Icono: IconoGrafico, soloDueno: true },
-  { id: "productos", nombre: "Vendido por producto", Icono: IconoBolsa, soloDueno: true },
   { id: "rentabilidad", nombre: "Rentabilidad", Icono: IconoRentabilidad, soloDueno: true },
+  { id: "finanzas", nombre: "Finanzas", Icono: IconoGrafico, soloDueno: true },
   { id: "actividad", nombre: "Actividad", Icono: IconoReloj, soloDueno: true },
 ];
 
@@ -60,15 +54,17 @@ const ROLES = { dueno: "Dueño", empleado: "Empleado" };
 const TITULO = "Panel · Las Palmeras Club";
 
 async function obtenerDatos() {
-  const [cats, comidas, horarios] = await Promise.all([
+  const [cats, comidas, horarios, promos] = await Promise.all([
     supabase.from("categorias").select("*").order("orden").order("nombre"),
     supabase.from("comidas").select("*").order("nombre"),
     supabase.from("horarios").select("*").order("dia"),
+    supabase.from("promos").select(COLUMNAS_PROMO).order("created_at", { ascending: false }),
   ]);
   if (cats.error) throw cats.error;
   if (comidas.error) throw comidas.error;
   if (horarios.error) console.warn("No se pudo leer el horario (¿falta correr el SQL?)", horarios.error);
-  return { categorias: cats.data, comidas: comidas.data, horarios: horarios.data ?? [] };
+  if (promos.error) console.warn("No se pudieron leer las promos (¿falta correr el SQL?)", promos.error);
+  return { categorias: cats.data, comidas: comidas.data, horarios: horarios.data ?? [], promos: promos.data ?? [] };
 }
 
 const avisosDisponibles = () => typeof window !== "undefined" && "Notification" in window;
@@ -92,14 +88,16 @@ function EstadoCaja({ onIr }) {
 }
 
 function PanelContenido({ sesion, rol }) {
-  const [seccion, setSeccion] = useState("noche");
-  const [subTurno, setSubTurno] = useState("ventas");
+  const [seccion, setSeccion] = useState("caja");
+  const [pestana, setPestana] = useState("ventas"); // la de adentro de Ventas
   const [verTodas, setVerTodas] = useState(false); // en el celular, la barra desplegada
   const barraRef = useRef(null);
-  const [datos, setDatos] = useState({ categorias: [], comidas: [], horarios: [] });
+  const [datos, setDatos] = useState({ categorias: [], comidas: [], horarios: [], promos: [] });
   const [estado, setEstado] = useState("cargando");
   const [permisoAvisos, setPermisoAvisos] = useState(() => (avisosDisponibles() ? Notification.permission : "denied"));
   const [impresoraAbierta, setImpresoraAbierta] = useState(false);
+  const [stockAbierto, setStockAbierto] = useState(false);
+  const [cargarAbierto, setCargarAbierto] = useState(false);
   const [modoImpresion, setModoImpresion] = useState(leerModoImpresion);
   const [avisoImpresionOculto, setAvisoImpresionOculto] = useState(false);
   const datosRef = useRef(datos);
@@ -149,7 +147,8 @@ function PanelContenido({ sesion, rol }) {
               type="button"
               className="boton-primario px-3 py-1.5 text-xs"
               onClick={() => {
-                setSeccion("noche");
+                setSeccion("ventas");
+                setPestana("ventas");
                 toast.dismiss(t.id);
               }}
             >
@@ -185,7 +184,7 @@ function PanelContenido({ sesion, rol }) {
     if (version > 0) recargar();
   }, [version, recargar]);
   // Pedidos del tablero (las cuentas de mesa o barra van aparte, en Cuentas abiertas)
-  const enCurso = (turno) => abiertos.filter((p) => (p.turno ?? "noche") === turno && !p.es_cuenta).length;
+  const enCurso = abiertos.filter((p) => p.turno !== "cancha" && !p.es_cuenta).length;
   const cuentasAbiertas = abiertos.filter((p) => p.es_cuenta).length;
   const nuevosSinConfirmar = abiertos.filter((p) => p.estado === "pendiente" && p.origen === "web").length;
 
@@ -215,16 +214,20 @@ function PanelContenido({ sesion, rol }) {
     toast.success("Cerraste sesión");
   }
 
-  const esTurno = seccion === "noche" || seccion === "mediodia";
   const esDueno = rol === "dueno";
   const secciones = SECCIONES.filter((s) => esDueno || !s.soloDueno);
   const stockBajo = conStockBajo(datos.categorias, datos.comidas);
 
-  // Cambia de sección; en los turnos se puede abrir una pestaña de adentro (ej. Stock)
-  function irA(id, sub = "ventas") {
+  function irA(id) {
     setSeccion(id);
-    setSubTurno(sub);
+    if (id === "ventas") setPestana("ventas");
     setVerTodas(false);
+  }
+
+  // Cada venta mueve los pedidos en curso y el stock de bebidas y golosinas
+  function alCambiarVentas() {
+    revisar();
+    recargar();
   }
 
   // En el celular la barra se desliza: la sección abierta siempre queda a la vista
@@ -235,6 +238,7 @@ function PanelContenido({ sesion, rol }) {
   }, [seccion, verTodas]);
 
   return (
+    <PromosContext.Provider value={datos.promos}>
     <div className="min-h-dvh">
       <header className="z-30 border-b border-borde bg-fondo/95 backdrop-blur sm:sticky sm:top-0">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -245,7 +249,7 @@ function PanelContenido({ sesion, rol }) {
             {stockBajo.length > 0 && (
               <button
                 type="button"
-                onClick={() => irA(stockBajo[0].turno ?? "noche", "stock")}
+                onClick={() => setStockAbierto(true)}
                 className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900"
                 title={stockBajo.map((c) => `${c.nombre}: ${c.stock}`).join("\n")}
               >
@@ -282,15 +286,12 @@ function PanelContenido({ sesion, rol }) {
             role="tablist"
             aria-label="Secciones del panel"
           >
-            {secciones.map(({ id, nombre, Icono, soloDueno }, i) => {
-              const cantidad = id === "noche" || id === "mediodia" ? enCurso(id) : id === "cuentas_abiertas" ? cuentasAbiertas : 0;
-              const alerta = id === "noche" && nuevosSinConfirmar > 0;
-              // Lo del día a día arriba; lo que es solo del dueño empieza en otro renglón
-              const corte = soloDueno && !secciones[i - 1]?.soloDueno;
+            {secciones.map(({ id, nombre, Icono }) => {
+              const cantidad = id === "ventas" ? enCurso : id === "cuentas_abiertas" ? cuentasAbiertas : 0;
+              const alerta = id === "ventas" && nuevosSinConfirmar > 0;
               return (
-                <Fragment key={id}>
-                  {corte && <span role="presentation" className="hidden basis-full md:block" />}
                   <button
+                    key={id}
                     type="button"
                     role="tab"
                     aria-selected={seccion === id}
@@ -304,7 +305,7 @@ function PanelContenido({ sesion, rol }) {
                     {cantidad > 0 && (
                       <span
                         className={`grid min-w-6 place-items-center rounded-full px-1.5 py-0.5 text-xs font-bold text-white ${
-                          alerta ? "animate-respirar bg-brasa" : id === "noche" ? "bg-noche" : id === "cuentas_abiertas" ? "bg-cuenta" : "bg-mediodia"
+                          alerta ? "animate-respirar bg-brasa" : id === "ventas" ? "bg-noche" : "bg-cuenta"
                         }`}
                         aria-label={id === "cuentas_abiertas" ? `${cantidad} cuentas de mesa o barra abiertas` : `${cantidad} pedidos en curso`}
                         title={id === "cuentas_abiertas" ? `${cantidad} cuentas de mesa o barra abiertas` : `${cantidad} pedidos en curso`}
@@ -313,7 +314,6 @@ function PanelContenido({ sesion, rol }) {
                       </span>
                     )}
                   </button>
-                </Fragment>
               );
             })}
           </nav>
@@ -337,8 +337,8 @@ function PanelContenido({ sesion, rol }) {
               <IconoCampana className="animate-timbre size-5" />
               {nuevosSinConfirmar === 1 ? "Hay 1 pedido nuevo esperando confirmación" : `Hay ${nuevosSinConfirmar} pedidos nuevos esperando confirmación`}
             </p>
-            {seccion !== "noche" && (
-              <button type="button" className="rounded-lg bg-white px-3 py-1 text-xs font-bold text-brasa" onClick={() => irA("noche")}>
+            {!(seccion === "ventas" && pestana === "ventas") && (
+              <button type="button" className="rounded-lg bg-white px-3 py-1 text-xs font-bold text-brasa" onClick={() => irA("ventas")}>
                 Ver pedidos
               </button>
             )}
@@ -369,67 +369,75 @@ function PanelContenido({ sesion, rol }) {
       )}
 
       <main className="mx-auto max-w-7xl px-4 py-6">
-        {estado === "error" && esTurno ? (
+        {estado === "error" && seccion !== "caja" ? (
           <div className="tarjeta mx-auto max-w-md p-6 text-center">
             <p className="font-semibold">No pudimos cargar los datos.</p>
             <button type="button" className="boton-primario mt-4" onClick={recargar}>
               Reintentar
             </button>
           </div>
-        ) : esTurno ? (
-          <Turno
-            key={`${seccion}-${subTurno}`}
-            turno={seccion}
-            subInicial={subTurno}
+        ) : seccion === "ventas" ? (
+          <Ventas
+            pestana={pestana}
+            onPestana={setPestana}
             datos={datos}
             cargando={estado === "cargando"}
-            enCurso={enCurso(seccion)}
+            enCurso={enCurso}
             actualizacion={version}
             onRecargarDatos={recargar}
-            onCambioVentas={() => {
-              revisar();
-              recargar(); // el stock de bebidas y golosinas cambió
-            }}
+            onCambioVentas={alCambiarVentas}
           />
         ) : seccion === "cuentas_abiertas" ? (
           <CuentasAbiertas
             comidas={datos.comidas}
             categorias={datos.categorias}
             actualizacion={version}
-            onCambio={() => {
-              revisar();
-              recargar(); // el stock de bebidas y golosinas cambió
-            }}
-          />
-        ) : seccion === "cancha" ? (
-          <Cancha
-            comidas={datos.comidas}
-            categorias={datos.categorias}
-            actualizacion={version}
-            onCambio={() => {
-              revisar();
-              recargar();
-            }}
+            onCambio={alCambiarVentas}
           />
         ) : seccion === "caja" ? (
           <Caja actualizacion={version} />
         ) : seccion === "cuentas" ? (
           <CuentasCorrientes />
-        ) : seccion === "gastos" && esDueno ? (
-          <Gastos />
         ) : seccion === "finanzas" && esDueno ? (
           <Finanzas comidas={datos.comidas} categorias={datos.categorias} />
-        ) : seccion === "productos" && esDueno ? (
-          <VendidoPorProducto comidas={datos.comidas} categorias={datos.categorias} />
         ) : seccion === "rentabilidad" && esDueno ? (
-          <Rentabilidad comidas={datos.comidas} categorias={datos.categorias} onCambioStock={recargar} />
+          <Rentabilidad comidas={datos.comidas} categorias={datos.categorias} actualizacion={version} onCambio={alCambiarVentas} />
         ) : seccion === "actividad" && esDueno ? (
           <Actividad />
         ) : null}
       </main>
 
       <ConfigImpresora abierto={impresoraAbierta} onCerrar={() => setImpresoraAbierta(false)} />
+      <Modal abierto={stockAbierto} onCerrar={() => setStockAbierto(false)} titulo="Productos con poco stock">
+        <ul className="cifras divide-y divide-borde text-sm">
+          {stockBajo.map((c) => (
+            <li key={c.id} className="flex justify-between gap-3 py-2">
+              <span>{c.nombre}</span>
+              <strong className={c.stock <= 0 ? "text-rojo" : "text-amber-800"}>{c.stock <= 0 ? `Sin stock (${c.stock})` : `Quedan ${c.stock}`}</strong>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="boton-primario mt-4 w-full"
+          onClick={() => {
+            setStockAbierto(false);
+            setCargarAbierto(true);
+          }}
+        >
+          Cargar mercadería
+        </button>
+      </Modal>
+      <CargarMercaderia
+        abierto={cargarAbierto}
+        onCerrar={() => setCargarAbierto(false)}
+        onCargada={() => {
+          setCargarAbierto(false);
+          recargar();
+        }}
+      />
     </div>
+    </PromosContext.Provider>
   );
 }
 

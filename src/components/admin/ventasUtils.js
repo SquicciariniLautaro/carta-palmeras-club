@@ -1,11 +1,12 @@
-import { claveDia, fechaInput, precioFinal } from "../../lib/formato";
+import { HORA_CORTE, fechaInput, jornadaDe } from "../../lib/formato";
 import { opcionesDe } from "../../lib/opciones";
+import { conPromo, entradasDePromos, precioListaDe } from "../../lib/promos";
 
 // Turnos del negocio. La noche es la carta online; el mediodía es solo de uso interno.
 // "cancha" son los cobros de los turnos de la cancha de fútbol (sección Cancha).
 export const TURNOS = {
-  noche: { nombre: "Venta noche", corto: "Noche", detalle: "Carta online y pedidos por WhatsApp" },
-  mediodia: { nombre: "Venta mediodía", corto: "Mediodía", detalle: "Menú del mediodía · uso interno" },
+  noche: { nombre: "Noche", corto: "Noche", detalle: "Carta online y pedidos por WhatsApp" },
+  mediodia: { nombre: "Mediodía", corto: "Mediodía", detalle: "Menú del mediodía · uso interno" },
   cancha: { nombre: "Cancha", corto: "Cancha", detalle: "Alquiler de la cancha de fútbol" },
 };
 
@@ -109,28 +110,37 @@ export function textoPagos(pagos, formatear) {
   return (pagos ?? []).map((p) => `${METODOS_PAGO[p.metodo]?.nombre ?? p.metodo} ${formatear(p.monto)}`).join(" + ");
 }
 
-// Una entrada por comida, o una por variante si la comida las tiene (Simple, Doble…).
-// La usan la venta en caja y la edición de pedidos.
-export function entradasDeComidas(comidas) {
+// Lo que se puede vender en la caja: una entrada por comida (o por variante, si
+// las tiene) y una por cada combo o 2x1 vigente.
+//   piezas: lo que sale de la cocina o de la heladera con cada unidad
+//   precioLista: lo que vale sin la promo (null si no tiene)
+export function entradasDeComidas(comidas, promos = []) {
   const lista = [];
   for (const c of [...comidas].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))) {
     const { variantes } = opcionesDe(c);
-    if (variantes.length === 0) {
-      if (c.precio == null) continue; // todavía sin precio: no se puede vender
-      lista.push({ valor: c.id, comida: c, variante: null, nombre: c.nombre, precio: precioFinal(c) });
-    } else {
-      for (const v of variantes) {
-        lista.push({
-          valor: `${c.id}|${v.nombre}`,
-          comida: c,
-          variante: v.nombre,
-          nombre: `${c.nombre} · ${v.nombre}`,
-          precio: v.precio,
-        });
-      }
+    for (const variante of variantes.length ? variantes.map((v) => v.nombre) : [null]) {
+      const deLista = precioListaDe(c, variante);
+      if (deLista == null) continue; // todavía sin precio: no se puede vender
+      const rebaja = conPromo(c, variante, promos);
+      lista.push({
+        valor: variante ? `${c.id}|${variante}` : c.id,
+        comida: c,
+        variante,
+        nombre: variante ? `${c.nombre} · ${variante}` : c.nombre,
+        precio: rebaja?.precio ?? deLista,
+        precioLista: rebaja ? deLista : null,
+        promo: rebaja?.promo ?? null,
+        piezas: [{ comida: c, variante, cantidad: 1 }],
+      });
     }
   }
-  return lista;
+  return [...entradasDePromos(promos, comidas), ...lista];
+}
+
+// Lo que se manda a la base por cada línea
+export function itemParaBase(entrada, cantidad, { regalo = false, aclaracion } = {}) {
+  const base = { cantidad, comida_id: entrada.comida?.id ?? null, variante: entrada.variante ?? null };
+  return entrada.grupo ? { ...base, promo_id: entrada.promo.id } : { ...base, regalo, aclaracion: regalo ? aclaracion : undefined };
 }
 
 // "hace 5 min", "hace 2 h 10 min"
@@ -144,13 +154,6 @@ export function tiempoDesde(iso, ahora) {
   return `hace ${dias} día${dias === 1 ? "" : "s"}`;
 }
 
-export const RANGOS = [
-  { id: "hoy", nombre: "Hoy" },
-  { id: "7", nombre: "Últimos 7 días" },
-  { id: "30", nombre: "Últimos 30 días" },
-  { id: "personalizado", nombre: "Personalizado" },
-];
-
 // Períodos para las secciones de dinero (gastos, finanzas)
 export const RANGOS_MES = [
   { id: "mes", nombre: "Este mes" },
@@ -160,20 +163,14 @@ export const RANGOS_MES = [
   { id: "personalizado", nombre: "Personalizado" },
 ];
 
-// Para la rentabilidad: por semana (de lunes a domingo) o por mes
-export const RANGOS_SEMANA = [
+// Todos los períodos: del día al año
+export const RANGOS_TODOS = [
+  { id: "hoy", nombre: "Hoy" },
+  { id: "ayer", nombre: "Ayer" },
   { id: "semana", nombre: "Esta semana" },
   { id: "semana_anterior", nombre: "Semana anterior" },
-  { id: "mes", nombre: "Este mes" },
-  { id: "mes_anterior", nombre: "Mes anterior" },
-  { id: "personalizado", nombre: "Personalizado" },
+  ...RANGOS_MES,
 ];
-
-function inicioDelDia(fecha) {
-  const d = new Date(fecha);
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
 
 // "2026-10-02" → Date local a las 00:00
 export function desdeInput(texto) {
@@ -181,13 +178,27 @@ export function desdeInput(texto) {
   return new Date(a, m - 1, d);
 }
 
-// Devuelve { desde, hasta } (hasta exclusivo) o null si el rango es inválido
+// "2026-10-02" → cuándo empieza esa jornada (a las 6 de la mañana)
+export function inicioJornada(texto) {
+  const d = desdeInput(texto);
+  d.setHours(HORA_CORTE);
+  return d;
+}
+
+// Devuelve { desde, hasta } (hasta exclusivo) o null si el rango es inválido.
+// Los días son jornadas de 6 a 6.
 export function calcularRango(rango, desdeTexto, hastaTexto) {
-  const hoy = inicioDelDia(new Date());
+  const hoy = inicioJornada(hoyInput());
+  const primero = (anio, mes) => new Date(anio, mes, 1, HORA_CORTE);
   const manana = new Date(hoy);
   manana.setDate(manana.getDate() + 1);
 
   if (rango === "hoy") return { desde: hoy, hasta: manana };
+  if (rango === "ayer") {
+    const desde = new Date(hoy);
+    desde.setDate(desde.getDate() - 1);
+    return { desde, hasta: hoy };
+  }
   if (rango === "7" || rango === "30") {
     const desde = new Date(hoy);
     desde.setDate(desde.getDate() - (Number(rango) - 1));
@@ -201,28 +212,36 @@ export function calcularRango(rango, desdeTexto, hastaTexto) {
     anterior.setDate(anterior.getDate() - 7);
     return { desde: anterior, hasta: lunes };
   }
-  if (rango === "mes") return { desde: new Date(hoy.getFullYear(), hoy.getMonth(), 1), hasta: manana };
+  if (rango === "mes") return { desde: primero(hoy.getFullYear(), hoy.getMonth()), hasta: manana };
   if (rango === "mes_anterior") {
-    return { desde: new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1), hasta: new Date(hoy.getFullYear(), hoy.getMonth(), 1) };
+    return { desde: primero(hoy.getFullYear(), hoy.getMonth() - 1), hasta: primero(hoy.getFullYear(), hoy.getMonth()) };
   }
-  if (rango === "anio") return { desde: new Date(hoy.getFullYear(), 0, 1), hasta: manana };
+  if (rango === "anio") return { desde: primero(hoy.getFullYear(), 0), hasta: manana };
   if (!desdeTexto || !hastaTexto) return null;
-  const desde = desdeInput(desdeTexto);
-  const hasta = desdeInput(hastaTexto);
+  const desde = inicioJornada(desdeTexto);
+  const hasta = inicioJornada(hastaTexto);
   hasta.setDate(hasta.getDate() + 1);
   if (hasta <= desde) return null;
   return { desde, hasta };
 }
 
+// La jornada de hoy (a las 2 de la mañana todavía es la de ayer)
 export function hoyInput() {
-  return fechaInput(new Date());
+  return jornadaDe(new Date());
+}
+
+// "2026-12-30" → "2026-12-28" (el lunes de esa semana)
+export function lunesDe(texto) {
+  const d = desdeInput(texto);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return fechaInput(d);
 }
 
 // "16/10/2026 al 31/10/2026" para títulos de reportes y nombres de archivo
 export function textoPeriodo(periodo) {
   const fin = new Date(periodo.hasta.getTime() - 864e5);
   const f = (d) => d.toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric" });
-  return `${f(periodo.desde)} al ${f(fin)}`;
+  return f(periodo.desde) === f(fin) ? f(fin) : `${f(periodo.desde)} al ${f(fin)}`;
 }
 
 export function sufijoArchivo(periodo) {
@@ -238,21 +257,21 @@ export function facturacionPorDia(ventas, desde, hasta) {
   const totales = new Map();
   for (const v of ventas) {
     if (v.estado !== "cerrado") continue;
-    const clave = claveDia(v.created_at);
+    const clave = jornadaDe(v.created_at);
     totales.set(clave, (totales.get(clave) ?? 0) + Number(v.total));
   }
   const dias = [];
   const cursor = new Date(desde);
   // Para rangos muy largos limitamos a 366 barras
   while (cursor < hasta && dias.length < 366) {
-    const clave = claveDia(cursor);
+    const clave = jornadaDe(cursor);
     dias.push({ clave, fecha: new Date(cursor), total: totales.get(clave) ?? 0 });
     cursor.setDate(cursor.getDate() + 1);
   }
   return dias;
 }
 
-// Las 5 comidas más vendidas (por unidades) entre las ventas cobradas (sin los regalos)
+// Las 5 comidas más vendidas (por unidades) entre las ventas cobradas (sin lo que salió sin cargo)
 export function masVendidas(ventas, limite = 5) {
   const porNombre = new Map();
   for (const v of ventas) {
@@ -269,8 +288,8 @@ export function masVendidas(ventas, limite = 5) {
   return [...porNombre.values()].sort((a, b) => b.unidades - a.unidades || b.total - a.total).slice(0, limite);
 }
 
-// Lo que valen en la carta los regalos de una lista de productos
-export function valorRegalos(items) {
+// Lo que vale en la carta lo que salió sin cargo
+export function valorSinCargo(items) {
   return (items ?? []).filter((i) => i.regalo).reduce((acc, i) => acc + Number(i.precio_lista ?? 0) * i.cantidad, 0);
 }
 

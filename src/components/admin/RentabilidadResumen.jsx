@@ -1,39 +1,90 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import toast from "react-hot-toast";
 import { supabase, mensajeDeError } from "../../lib/supabase";
-import { cantidad, fechaInput, formatearPorcentaje, formatearPrecio } from "../../lib/formato";
+import { cantidad, formatearFechaHora, formatearPorcentaje, formatearPrecio } from "../../lib/formato";
+import { AREAS } from "../../lib/rentabilidad";
 import { descargarExcel } from "../../lib/excel";
-import { AREAS, calcularRentabilidad } from "../../lib/rentabilidad";
-import { IconoAlerta, IconoExcel } from "../ui/Iconos";
-import Cargando from "../ui/Cargando";
-import SelectorPeriodo from "./SelectorPeriodo";
-import { usePeriodo } from "../../hooks/usePeriodo";
-import { sufijoArchivo, textoPeriodo } from "./ventasUtils";
+import { hojasSemana } from "../../lib/reporteSemana";
+import { IconoAlerta, IconoCandado, IconoCheck, IconoExcel } from "../ui/Iconos";
+import Confirmar from "../ui/Confirmar";
+import Dato from "../ui/Dato";
+import Modal from "../ui/Modal";
+import { sumarDias } from "./canchaUtils";
+import { diaCorto, textoSemana } from "./costosUtils";
+import { hoyInput } from "./ventasUtils";
 
-const COLUMNAS = [...AREAS, { id: "total", nombre: "Total" }];
-
-// Renglones del resultado: signo − en los que restan
+// Renglones del resultado: de las ventas a la ganancia
 const RENGLONES = [
-  { clave: "ventas", nombre: "Ventas cobradas" },
+  { clave: "ventas", nombre: "Ventas cobradas", ayuda: "Noche, mediodía y cancha" },
   { clave: "costo", nombre: "Costo de lo vendido", resta: true, ayuda: "Ingredientes de cada plato y costo de cada bebida" },
-  { clave: "faltantes", nombre: "Faltantes de stock", resta: true, ayuda: "Lo que faltó al contar las bebidas" },
-  { clave: "variables", nombre: "Gastos variables", resta: true, ayuda: "Delivery, limpieza, arreglos… (de Gastos y costos)" },
-  { clave: "aporte", nombre: "Lo que deja antes de los fijos", fuerte: true },
-  { clave: "fijos", nombre: "Costos fijos", resta: true, ayuda: "Personal, luz, gas, alquiler… la parte de estos días" },
+  { clave: "faltantes", nombre: "Faltantes y desperdicio", resta: true, ayuda: "Lo que falta al contar el stock, además de lo vendido" },
+  { clave: "variables", nombre: "Gastos de la semana", resta: true, ayuda: "Limpieza, arreglos, publicidad… (lo cargado en Gastos como variable)" },
+  { clave: "personal", nombre: "Personal", resta: true, ayuda: "Cocineros, mozos, deliverys y tu propio sueldo" },
+  { clave: "otrosFijos", nombre: "Demás costos fijos", resta: true, ayuda: "Alquiler, luz, gas, impuestos: la parte de estos 7 días" },
   { clave: "perdones", nombre: "Deudas perdonadas", resta: true, soloSiHay: true, ayuda: "Ventas fiadas que no se van a cobrar" },
-  { clave: "resultado", nombre: "Ganancia real", total: true },
+  { clave: "resultado", nombre: "Ganancia de la semana", total: true },
 ];
+const COLUMNAS = [{ id: "total", nombre: "Total" }, ...AREAS];
 
-const nombreProducto = (p) => (p.variante ? `${p.nombre} · ${p.variante}` : p.nombre);
-const AREA_PRODUCTO = { noche: "Cocina noche", mediodia: "Cocina mediodía", kiosco: "Bebidas y kiosco" };
+const conSigno = (monto, resta) => (resta && Math.abs(monto) >= 0.5 ? (monto > 0 ? `− ${formatearPrecio(monto)}` : `+ ${formatearPrecio(-monto)}`) : formatearPrecio(monto));
 
-function Tarjeta({ titulo, valor, detalle, tono = "" }) {
+// Lo que hay que hacer cada semana, en orden, con lo que ya está hecho
+function Pasos({ s, onIr, onCerrar }) {
+  const fin = sumarDias(s.desde, 7);
+  const termino = hoyInput() >= fin;
+  const c = s.contados;
+  const pasos = [
+    { id: "inicial", texto: `Contar lo que hay el lunes ${diaCorto(s.desde)}`, detalle: c.total ? `Stock inicial: ${c.inicial} de ${c.total} productos contados` : "Primero cargá los insumos en Platos y precios", hecho: c.total > 0 && c.inicial === c.total, boton: "Contar", ir: "stock" },
+    { id: "compras", texto: "Cargar todo lo que se compra", detalle: s.stockPlata.compras > 0 ? `${formatearPrecio(s.stockPlata.compras)} en compras${s.sinPrecio ? ` · ${cantidad(s.sinPrecio, "producto", "productos")} sin precio` : ""}` : "Todavía no hay compras esta semana", hecho: s.stockPlata.compras > 0 && s.sinPrecio === 0, boton: "Cargar", ir: "stock" },
+    { id: "gastos", texto: "Cargar los gastos y el personal", detalle: s.fijosCargados === 0 ? "Falta cargar el personal, el alquiler y los servicios" : `${formatearPrecio(s.total.fijos + s.total.variables)} entre gastos, personal y costos fijos`, hecho: s.fijosCargados > 0, boton: "Cargar", ir: "gastos" },
+    { id: "final", texto: `Contar lo que quedó el lunes ${diaCorto(fin)}`, detalle: termino || c.final > 0 ? `Stock final: ${c.final} de ${c.total} productos contados` : "Es también el stock inicial de la semana que viene", hecho: c.total > 0 && c.final === c.total, boton: "Contar", ir: "stock", espera: !termino && c.final === 0 },
+  ];
+  const listos = pasos.filter((p) => p.hecho).length;
   return (
-    <div className="tarjeta p-4">
-      <p className="text-xs text-tinta-suave">{titulo}</p>
-      <p className={`cifras mt-1 text-xl font-bold ${tono}`}>{valor}</p>
-      <p className="mt-1 text-xs text-tinta-suave">{detalle}</p>
-    </div>
+    <section className="tarjeta p-4" aria-labelledby="pasos-semana">
+      <h2 id="pasos-semana" className="text-sm font-semibold">
+        Los pasos de la semana <span className="cifras font-normal text-tinta-suave">· {listos + (s.cierre ? 1 : 0)} de 5</span>
+      </h2>
+      <ol className="mt-1 divide-y divide-borde">
+        {pasos.map((p) => (
+          <li key={p.id} className="flex items-center gap-3 py-2.5">
+            <span className={`grid size-7 shrink-0 place-items-center rounded-full border-2 ${p.hecho ? "border-emerald-700 bg-emerald-700 text-white" : "border-borde text-transparent"}`}>
+              <IconoCheck className="size-4" />
+              <span className="sr-only">{p.hecho ? "Hecho" : "Falta"}</span>
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium">{p.texto}</span>
+              <span className="cifras block text-xs text-tinta-suave">{p.detalle}</span>
+            </span>
+            {!s.cierre && !p.espera && (
+              <button type="button" className={`${p.hecho ? "boton-secundario" : "boton-primario"} min-h-10 shrink-0 px-3 text-xs`} onClick={() => onIr(p.ir)}>
+                {p.hecho ? "Revisar" : p.boton}
+              </button>
+            )}
+          </li>
+        ))}
+        <li className="flex items-center gap-3 py-2.5">
+          <span className={`grid size-7 shrink-0 place-items-center rounded-full border-2 ${s.cierre ? "border-emerald-700 bg-emerald-700 text-white" : "border-borde text-tinta-suave"}`}>
+            <IconoCandado className="size-3.5" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-medium">Revisar y cerrar la semana</span>
+            <span className="cifras block text-xs text-tinta-suave">
+              {s.cierre
+                ? `Cerrada el ${formatearFechaHora(s.cierre.created_at)}: estos números ya no cambian${s.cierre.nota ? ` · ${s.cierre.nota}` : ""}`
+                : termino
+                  ? "Guarda los números tal como están, aunque después cambien los precios"
+                  : `Se puede cerrar desde el lunes ${diaCorto(fin)}`}
+            </span>
+          </span>
+          {(s.cierre || termino) && (
+            <button type="button" className={`${s.cierre ? "boton-secundario" : "boton-primario"} min-h-10 shrink-0 px-3 text-xs`} onClick={onCerrar}>
+              {s.cierre ? "Reabrir" : "Cerrar semana"}
+            </button>
+          )}
+        </li>
+      </ol>
+    </section>
   );
 }
 
@@ -45,7 +96,7 @@ function Aviso({ children, boton, onClick }) {
         <span>{children}</span>
       </span>
       {boton && (
-        <button type="button" className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-bold text-white" onClick={onClick}>
+        <button type="button" className="min-h-10 rounded-lg bg-amber-900 px-3 text-xs font-bold text-white" onClick={onClick}>
           {boton}
         </button>
       )}
@@ -53,273 +104,219 @@ function Aviso({ children, boton, onClick }) {
   );
 }
 
-export default function RentabilidadResumen({ onIr }) {
-  const seleccion = usePeriodo("semana");
-  const { periodo } = seleccion;
-  const [resultado, setResultado] = useState({ clave: null });
-  const [area, setArea] = useState("todas");
-  const clave = periodo ? `${periodo.desde.getTime()}-${periodo.hasta.getTime()}` : null;
+// El resultado de la semana: cuánto se ganó, de qué parte del negocio, y qué falta cargar
+export default function RentabilidadResumen({ semana: s, semanas, onIr, onSemana, onCambio }) {
+  const [cerrando, setCerrando] = useState(false);
+  const [nota, setNota] = useState("");
+  const [procesando, setProcesando] = useState(false);
+  const [columna, setColumna] = useState("total");
+  const t = s.total;
+  const provisoria = !s.cierre && (t.sinCosto > 0 || s.fijosCargados === 0);
+  const anterior = semanas.length > 1 ? semanas[semanas.length - 2] : null;
+  const cubriendo = t.resultado < 0 && !s.cierre && hoyInput() < sumarDias(s.desde, 7); // la semana recién arranca: todavía no es una pérdida
+  const primera = semanas.findIndex((x) => x.total.ventas > 0 || x.desde === s.desde);
+  const renglones = RENGLONES.filter((f) => !f.soloSiHay || t[f.clave] > 0);
+  const deColumna = (id) => (id === "total" ? t : s.areas[id]);
+  const comprasSinUso = s.stock.filter((l) => l.cocina && !l.completo && Number(l.salida) === 0).reduce((acc, l) => acc + l.comprasPlata, 0);
 
-  useEffect(() => {
-    if (!periodo) return;
-    let activo = true;
-    Promise.all([
-      supabase.rpc("datos_rentabilidad", { desde: fechaInput(periodo.desde), hasta: fechaInput(periodo.hasta) }),
-      supabase.from("costos_fijos").select("*"),
-    ]).then(([d, f]) => activo && setResultado({ clave, datos: d.data, fijos: f.data, error: d.error || f.error }));
-    return () => {
-      activo = false;
-    };
-  }, [periodo, clave]);
-
-  const listo = resultado.clave === clave && !resultado.error && resultado.datos;
-  const r = useMemo(() => (listo ? calcularRentabilidad(resultado.datos, resultado.fijos, periodo) : null), [listo, resultado, periodo]);
-  const renglones = RENGLONES.filter((f) => !f.soloSiHay || r?.total[f.clave] > 0);
-  const productos = useMemo(
-    () =>
-      listo
-        ? resultado.datos.productos
-            .filter((p) => p.area !== "cancha" && (area === "todas" || p.area === area))
-            .map((p) => {
-              const sabido = Number(p.sin_costo) === 0;
-              const ganancia = Number(p.ventas) - Number(p.costo);
-              return { ...p, sabido, ganancia: sabido ? ganancia : null, margen: sabido && Number(p.ventas) > 0 ? ganancia / Number(p.ventas) : null };
-            })
-            .sort((a, b) => (b.ganancia ?? -Infinity) - (a.ganancia ?? -Infinity) || b.ventas - a.ventas)
-        : [],
-    [listo, resultado, area]
-  );
+  async function cerrarOReabrir() {
+    setProcesando(true);
+    const { error } = s.cierre ? await supabase.rpc("reabrir_semana", { desde: s.desde }) : await supabase.rpc("cerrar_semana", { desde: s.desde, nota: nota.trim() || null });
+    setProcesando(false);
+    if (error) return toast.error(mensajeDeError(error, "No se pudo guardar."));
+    toast.success(s.cierre ? "Semana reabierta: ya se puede corregir" : "Semana cerrada");
+    setCerrando(false);
+    setNota("");
+    onCambio();
+  }
 
   async function exportar() {
-    const sub = `Período: ${textoPeriodo(periodo)}`;
     try {
-      await descargarExcel(`rentabilidad_${sufijoArchivo(periodo)}`, [
-        {
-          nombre: "Rentabilidad",
-          titulo: "Rentabilidad por área",
-          subtitulo: sub,
-          columnas: [
-            { titulo: "Concepto", clave: "nombre", ancho: 34 },
-            ...COLUMNAS.map((c) => ({ titulo: c.nombre, tipo: "moneda", ancho: 18, valor: (f) => (f.resta ? -1 : 1) * (c.id === "total" ? r.total : r.areas[c.id])[f.clave] })),
-          ],
-          filas: renglones,
-          notas: [
-            "Costo de lo vendido: ingredientes de cada plato y costo de compra de cada bebida al momento de la venta. No es lo que se compró en el período.",
-            "Costos fijos: la parte de los costos fijos predeterminados que corresponde a los días del período.",
-            r.generales > 0 ? `El total incluye ${formatearPrecio(r.generales)} de gastos variables generales que no son de un área.` : "",
-            r.total.sinCosto > 0 ? `Atención: hay ${formatearPrecio(r.total.sinCosto)} de ventas de productos sin costo cargado. La ganancia real es menor.` : "",
-          ].filter(Boolean),
-        },
-        {
-          nombre: "Por producto",
-          titulo: "Ganancia por producto (antes de gastos y costos fijos)",
-          subtitulo: sub,
-          columnas: [
-            { titulo: "Producto", valor: nombreProducto, ancho: 36 },
-            { titulo: "Área", valor: (p) => AREA_PRODUCTO[p.area], ancho: 18 },
-            { titulo: "Vendidos", clave: "unidades", tipo: "entero", ancho: 10 },
-            { titulo: "Ventas", clave: "ventas", tipo: "moneda", ancho: 16 },
-            { titulo: "Costo", clave: "costo", tipo: "moneda", ancho: 16, valor: (p) => (p.sabido ? p.costo : null) },
-            { titulo: "Ganancia", clave: "ganancia", tipo: "moneda", ancho: 16 },
-            { titulo: "Margen", clave: "margen", tipo: "porcentaje", ancho: 10 },
-          ],
-          filas: productos,
-          totales: ["unidades", "ventas", "costo", "ganancia"],
-        },
-      ]);
+      await descargarExcel(`rentabilidad_semana_${s.desde}`, hojasSemana(s, renglones));
+      toast.success("Excel de la semana descargado");
     } catch (error) {
       console.error(error);
       toast.error("No se pudo generar el Excel.");
     }
   }
 
-  const sinCostos = r && r.total.sinCosto > 0;
   return (
     <section className="space-y-5">
-      <SelectorPeriodo valor={seleccion} />
-      {!periodo ? null : resultado.clave !== clave ? (
-        <Cargando texto="Calculando…" />
-      ) : resultado.error ? (
-        <p className="tarjeta p-6 text-center text-sm text-brasa">
-          {mensajeDeError(resultado.error, "No se pudo calcular la rentabilidad. Falta correr la actualización de la base o no hay conexión.")}
-        </p>
-      ) : (
-        <>
-          {(sinCostos || resultado.fijos.length === 0 || r.gastosFijosCargados > resultado.fijos.reduce((a, f) => a + Number(f.mensual), 0) * 1.1 || (r.envios > 0 && r.delivery === 0)) && (
-            <ul className="space-y-2">
-              {sinCostos && (
-                <Aviso boton="Cargar costos" onClick={() => onIr("platos")}>
-                  <strong>La ganancia todavía está inflada:</strong> vendiste {formatearPrecio(r.total.sinCosto)} ({formatearPorcentaje(r.total.sinCosto / r.total.ventas)}) de
-                  productos que no tienen el costo cargado.
-                </Aviso>
-              )}
-              {resultado.fijos.length === 0 ? (
-                <Aviso boton="Cargar costos fijos" onClick={() => onIr("fijos")}>
-                  Faltan los costos fijos: personal, luz, gas, alquiler y las cosas de la cancha.
-                </Aviso>
-              ) : (
-                r.gastosFijosCargados > resultado.fijos.reduce((a, f) => a + Number(f.mensual), 0) * 1.1 && (
-                  <Aviso boton="Revisar" onClick={() => onIr("fijos")}>
-                    En Gastos hay {formatearPrecio(r.gastosFijosCargados)} de costos fijos en este período, más que los{" "}
-                    {formatearPrecio(resultado.fijos.reduce((a, f) => a + Number(f.mensual), 0))} por mes que tenés predeterminados. Puede que falte alguno o haya aumentado.
-                  </Aviso>
-                )
-              )}
-              {r.envios > 0 && r.delivery === 0 && (
-                <Aviso>
-                  Hubo {cantidad(r.envios, "envío a domicilio", "envíos a domicilio")} y no hay ningún gasto de delivery cargado. Anotá en Gastos lo que le pagaste al cadete.
-                </Aviso>
-              )}
-            </ul>
+      <div className="grid gap-3 lg:grid-cols-[1.3fr_1fr]">
+        <div className={`rounded-2xl border-2 p-5 ${t.resultado >= 0 ? "border-emerald-600 bg-emerald-50" : "border-rojo bg-rojo/5"}`}>
+          <p className="text-sm font-semibold text-tinta-suave">
+            {t.resultado >= 0 ? "Ganancia de la semana" : cubriendo ? "Falta cubrir de la semana" : "Pérdida de la semana"}
+            {provisoria && " (falta cargar datos)"}
+          </p>
+          <p className={`cifras mt-1 text-4xl font-bold ${t.resultado >= 0 ? "text-emerald-800" : "text-rojo"}`}>{formatearPrecio(Math.abs(t.resultado))}</p>
+          <p className="cifras mt-1 text-sm">
+            {cubriendo ? "Ya están restados el personal y los costos fijos de los 7 días: se van cubriendo con las ventas." : t.margen == null ? "Sin ventas cobradas en esta semana." : t.margen >= 0 ? `De cada $ 100 que se venden quedan $ ${Math.round(t.margen * 100)}.` : `Por cada $ 100 que se venden se pierden $ ${Math.round(-t.margen * 100)}.`}
+          </p>
+          {anterior && anterior.total.ventas > 0 && (
+            <p className="cifras mt-2 text-xs text-tinta-suave">
+              La semana anterior: {formatearPrecio(anterior.total.resultado)} con {formatearPrecio(anterior.total.ventas)} de ventas.
+            </p>
           )}
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Dato titulo="Caja de ingreso" valor={formatearPrecio(s.ingreso.total)} tono="text-emerald-800" detalle="Plata que entró" />
+          <Dato titulo="Caja de egreso" valor={formatearPrecio(s.egreso.total)} tono="text-rojo" detalle="Compras y gastos pagados" />
+          <Dato titulo="Mercadería usada" valor={formatearPrecio(t.costo + t.faltantes)} detalle={t.ventas > 0 ? `${formatearPorcentaje((t.costo + t.faltantes) / t.ventas)} de las ventas` : "Vendida, perdida o sin cargo"} />
+          <Dato
+            titulo="Para no perder"
+            valor={s.equilibrio == null ? "—" : formatearPrecio(s.equilibrio)}
+            detalle={s.equilibrio == null ? "Faltan costos cargados" : `por semana. Se vendió ${formatearPrecio(t.ventas)}`}
+          />
+        </div>
+      </div>
 
-          <div className="grid gap-3 lg:grid-cols-[1.4fr_1fr_1fr]">
-            <div className={`rounded-2xl border-2 p-5 ${r.total.resultado >= 0 ? "border-emerald-500 bg-emerald-50" : "border-rojo bg-rojo/5"}`}>
-              <p className="text-sm font-semibold text-tinta-suave">Ganancia real{sinCostos && " (provisoria)"}</p>
-              <p className={`cifras mt-1 text-4xl font-bold ${r.total.resultado >= 0 ? "text-emerald-800" : "text-rojo"}`}>{formatearPrecio(r.total.resultado)}</p>
-              <p className="mt-1 text-sm text-tinta-suave">
-                {r.total.margen == null ? "Sin ventas cobradas en este período." : `De cada $ 100 que vendés, ${r.total.margen >= 0 ? "te quedan" : "perdés"} $ ${Math.abs(r.total.margen * 100).toFixed(0)}`}
-              </p>
-            </div>
-            <Tarjeta
-              titulo="Para no perder plata"
-              valor={r.equilibrio == null ? "—" : `${formatearPrecio(r.equilibrioPorDia)} por día`}
-              tono={r.equilibrio != null && r.total.ventas < r.equilibrio ? "text-brasa" : ""}
-              detalle={
-                r.equilibrio == null
-                  ? "Hace falta tener ventas, costos y costos fijos cargados."
-                  : `Hay que vender eso para cubrir los fijos. Estás vendiendo ${formatearPrecio(r.total.ventas / r.dias)} por día.`
-              }
-            />
-            <Tarjeta
-              titulo="Cancha: ganancia por hora alquilada"
-              valor={r.cancha.gananciaHora == null ? "—" : formatearPrecio(r.cancha.gananciaHora)}
-              tono={r.cancha.gananciaHora < 0 ? "text-rojo" : ""}
-              detalle={
-                r.cancha.gananciaHora == null
-                  ? "No hay turnos cobrados en este período."
-                  : `${r.cancha.horas.toLocaleString("es-AR")} h en ${cantidad(r.cancha.turnos, "turno", "turnos")}. Entra ${formatearPrecio(r.cancha.ingresoHora)} y cuesta ${formatearPrecio(r.cancha.costoHora)} por hora.`
-              }
-            />
-          </div>
-
-          <div className="tarjeta">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4">
-              <h2 className="text-sm font-semibold">Resultado de cada parte del negocio</h2>
-              <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={exportar}>
-                <IconoExcel className="size-4" /> Excel
-              </button>
-            </div>
-            <div className="relative overflow-x-auto p-4">
-              <table className="cifras w-full min-w-[640px] text-sm">
-                <thead className="text-xs text-tinta-suave">
-                  <tr className="border-b border-borde">
-                    <th className="py-2 text-left font-medium">
-                      <span className="sr-only">Concepto</span>
-                    </th>
-                    {COLUMNAS.map((c) => (
-                      <th key={c.id} className="py-2 pl-3 text-right font-medium">
-                        {c.nombre}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {renglones.map((f) => (
-                    <tr key={f.clave} className={`border-b border-borde/60 last:border-0 ${f.total ? "bg-borde/40 text-base font-bold" : f.fuerte ? "font-semibold" : ""}`}>
-                      <th scope="row" className={`py-2 text-left ${f.total ? "pl-2 font-bold" : f.fuerte ? "font-semibold" : "font-normal"}`}>
-                        {f.nombre}
-                        {f.ayuda && <span className="block text-xs font-normal text-tinta-suave">{f.ayuda}</span>}
-                      </th>
-                      {COLUMNAS.map((c) => {
-                        const v = (c.id === "total" ? r.total : r.areas[c.id])[f.clave];
-                        const vacio = Math.round(v) === 0;
-                        return (
-                          <td key={c.id} className={`py-2 pl-3 text-right whitespace-nowrap ${f.total ? "pr-2" : ""} ${!f.resta && v < 0 ? "text-rojo" : ""} ${vacio && !f.total ? "text-tinta-suave" : ""}`}>
-                            {vacio && f.resta ? "—" : formatearPrecio(f.resta ? -v : v)}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="mt-3 text-xs text-tinta-suave">
-                {r.generales > 0 && `El total incluye ${formatearPrecio(r.generales)} de gastos variables generales, que no son de un área. `}
-                {r.comprasCocina > 0 &&
-                  `En el período compraste ${formatearPrecio(r.comprasCocina)} de mercadería de cocina y según las recetas usaste ${formatearPrecio(r.areas.cocina.costo)}: si mes a mes comprás bastante más de lo que usás, hay desperdicio o una receta mal cargada.`}
-              </p>
-            </div>
-          </div>
-
-          <div className="tarjeta p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold">Qué productos te dejan más</h2>
-                <p className="text-xs text-tinta-suave">Ventas menos su costo, antes de gastos y costos fijos.</p>
-              </div>
-              <select className="campo w-auto py-1.5" value={area} onChange={(e) => setArea(e.target.value)} aria-label="Filtrar productos">
-                <option value="todas">Todos</option>
-                {Object.entries(AREA_PRODUCTO).map(([id, nombre]) => (
-                  <option key={id} value={id}>
-                    {nombre}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {productos.length === 0 ? (
-              <p className="py-6 text-center text-sm text-tinta-suave">No hay ventas cobradas para mostrar.</p>
-            ) : (
-              <div className="max-h-[32rem] overflow-auto">
-                <table className="cifras w-full min-w-[560px] text-sm">
-                  <thead className="sticky top-0 bg-papel text-xs text-tinta-suave">
-                    <tr className="border-b border-borde">
-                      <th className="py-2 text-left font-medium">Producto</th>
-                      <th className="py-2 pl-3 text-right font-medium">Vendidos</th>
-                      <th className="py-2 pl-3 text-right font-medium">Ventas</th>
-                      <th className="py-2 pl-3 text-right font-medium">Costo</th>
-                      <th className="py-2 pl-3 text-right font-medium">Te deja</th>
-                      <th className="py-2 pl-3 text-right font-medium">Margen</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {productos.map((p) => (
-                      <tr key={`${p.area}-${p.nombre}-${p.variante}`} className="border-b border-borde/60 last:border-0">
-                        <td className="py-2">{nombreProducto(p)}</td>
-                        <td className="py-2 pl-3 text-right">{p.unidades}</td>
-                        <td className="py-2 pl-3 text-right whitespace-nowrap">{formatearPrecio(p.ventas)}</td>
-                        {p.sabido ? (
-                          <>
-                            <td className="py-2 pl-3 text-right whitespace-nowrap">{formatearPrecio(p.costo)}</td>
-                            <td className={`py-2 pl-3 text-right font-semibold whitespace-nowrap ${p.ganancia < 0 ? "text-rojo" : ""}`}>{formatearPrecio(p.ganancia)}</td>
-                            <td className="py-2 pl-3 text-right">{p.margen == null ? "—" : formatearPorcentaje(p.margen)}</td>
-                          </>
-                        ) : (
-                          <td colSpan={3} className="py-2 pl-3 text-right text-xs font-semibold text-brasa">
-                            Falta cargar el costo
-                          </td>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          <div className="tarjeta space-y-2 p-4 text-sm">
-            <h2 className="font-semibold">Por qué no da igual que la caja</h2>
-            <p>
-              <strong>La caja</strong> dice cuánta plata entró y salió. <strong>La rentabilidad</strong> dice cuánto ganaste de verdad. Si comprás 100 gaseosas y vendés 40, de la caja
-              salió la plata de las 100, pero lo que costó tu venta son 40: las otras 60 siguen siendo tuyas.
-            </p>
-            <p>
-              Por eso las compras de mercadería no se restan acá (se resta lo que se vendió), y los sueldos o el alquiler se reparten por día en vez de caer todos juntos el día que se
-              pagan. La plata que entró y salió está en Finanzas.
-            </p>
-          </div>
-        </>
+      {(t.sinCosto > 0 || s.fijosCargados === 0 || comprasSinUso > 0) && !s.cierre && (
+        <ul className="space-y-2">
+          {t.sinCosto > 0 && (
+            <Aviso boton="Cargar costos" onClick={() => onIr("platos")}>
+              <strong>La ganancia está inflada:</strong> se vendieron {formatearPrecio(t.sinCosto)} ({formatearPorcentaje(t.sinCosto / t.ventas)}) de productos que no tienen su costo cargado.
+            </Aviso>
+          )}
+          {s.fijosCargados === 0 && (
+            <Aviso boton="Cargar personal y fijos" onClick={() => onIr("gastos")}>
+              Falta cargar lo que se paga de personal, alquiler, luz, gas e impuestos.
+            </Aviso>
+          )}
+          {comprasSinUso > 0 && (
+            <Aviso boton="Contar stock" onClick={() => onIr("stock")}>
+              Hay {formatearPrecio(comprasSinUso)} en insumos que no están en ninguna receta ni contados: hasta que los cuentes, no se restan de la ganancia.
+            </Aviso>
+          )}
+        </ul>
       )}
+
+      <Pasos s={s} onIr={onIr} onCerrar={() => setCerrando(true)} />
+
+      <section className="tarjeta p-4" aria-labelledby="resultado-semana">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="resultado-semana" className="text-sm font-semibold">
+            De las ventas a la ganancia
+          </h2>
+          <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={exportar}>
+            <IconoExcel className="size-4" /> Excel de la semana
+          </button>
+        </div>
+        <label className="mt-3 block lg:hidden">
+          <span className="etiqueta">Ver</span>
+          <select className="campo" value={columna} onChange={(e) => setColumna(e.target.value)}>
+            {COLUMNAS.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.id === "total" ? "Todo el negocio" : c.nombre}
+              </option>
+            ))}
+          </select>
+        </label>
+        <table className="cifras mt-2 w-full text-sm">
+          <thead className="text-xs text-tinta-suave max-lg:sr-only">
+            <tr>
+              <th scope="col" className="py-2 text-left font-medium">
+                Concepto
+              </th>
+              {COLUMNAS.map((c) => (
+                <th key={c.id} scope="col" className={`py-2 pl-3 text-right font-medium ${c.id === columna ? "" : "max-lg:hidden"}`}>
+                  {c.nombre}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {renglones.map((f) => (
+              <tr key={f.clave} className={`border-t border-borde ${f.total ? "text-base font-bold" : ""}`}>
+                <th scope="row" className={`py-2.5 pr-2 text-left ${f.total ? "font-bold" : "font-normal"}`}>
+                  {f.nombre}
+                  {f.ayuda && <span className="block text-xs font-normal text-tinta-suave">{f.ayuda}</span>}
+                </th>
+                {COLUMNAS.map((c) => {
+                  const valor = deColumna(c.id)[f.clave];
+                  return (
+                    <td key={c.id} className={`py-2.5 pl-3 text-right whitespace-nowrap ${c.id === columna ? "" : "max-lg:hidden"} ${f.total && valor < 0 ? "text-rojo" : ""}`}>
+                      {conSigno(valor, f.resta)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-2 text-xs text-tinta-suave">
+          {s.generales > 0 && `El total incluye ${formatearPrecio(s.generales)} de gastos de todo el negocio, que no son de una sola parte. `}
+          La plata que sale de la caja no es lo mismo que el costo: lo que se compró y quedó en stock todavía es del negocio.
+        </p>
+      </section>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Dato titulo="Cancha, ganancia por hora" valor={s.cancha.gananciaHora == null ? "—" : formatearPrecio(s.cancha.gananciaHora)} detalle={s.cancha.horas ? `${s.cancha.horas.toLocaleString("es-AR")} h en ${cantidad(s.cancha.turnos, "turno", "turnos")}` : "Sin turnos cobrados"} />
+        <Dato titulo="Dado sin cargo" valor={formatearPrecio(s.bonificado.cortesias)} detalle="A precio de carta" />
+        <Dato titulo="Descontado en promos" valor={formatearPrecio(s.bonificado.promos)} detalle="Contra el precio de lista" />
+        <Dato titulo="Fiado en la semana" valor={formatearPrecio(s.fiado)} detalle="Cuenta como venta, todavía no entró" />
+      </div>
+
+      <section className="tarjeta p-4" aria-labelledby="ultimas-semanas">
+        <h2 id="ultimas-semanas" className="text-sm font-semibold">
+          Últimas semanas
+        </h2>
+        <ul className="cifras mt-1 divide-y divide-borde text-sm">
+          {semanas.slice(primera).reverse().map((x) => (
+            <li key={x.desde}>
+              <button type="button" className={`grid w-full grid-cols-[1fr_auto] gap-x-3 py-2.5 text-left hover:bg-borde/30 sm:grid-cols-[1fr_9rem_9rem_4rem] ${x.desde === s.desde ? "font-semibold" : ""}`} onClick={() => onSemana(x.desde)} aria-current={x.desde === s.desde}>
+                <span>
+                  {textoSemana(x.desde)}
+                  {x.cierre && <span className="ml-1.5 text-xs font-normal text-tinta-suave">cerrada</span>}
+                </span>
+                <span className={`text-right sm:order-3 ${x.total.resultado < 0 ? "text-rojo" : "text-emerald-800"}`}>{formatearPrecio(x.total.resultado)}</span>
+                <span className="text-xs font-normal text-tinta-suave sm:order-2 sm:text-right sm:text-sm">Ventas {formatearPrecio(x.total.ventas)}</span>
+                <span className="text-right text-xs font-normal text-tinta-suave sm:order-4 sm:text-sm">{x.total.margen == null ? "—" : formatearPorcentaje(x.total.margen)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <Modal abierto={cerrando && !s.cierre} onCerrar={() => setCerrando(false)} titulo={`Cerrar la semana · ${textoSemana(s.desde)}`} ancho="max-w-md">
+        <div className="space-y-4 text-sm">
+          <p>Se guardan los números de esta semana. Después no cambian aunque suban los precios, y no se pueden cargar compras ni conteos con esas fechas.</p>
+          {(s.contados.final < s.contados.total || t.sinCosto > 0 || s.fijosCargados === 0) && (
+            <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-950">
+              Todavía falta:{" "}
+              {[
+                s.contados.final < s.contados.total && `contar ${s.contados.total - s.contados.final} productos del stock final`,
+                t.sinCosto > 0 && "cargar el costo de algunos productos",
+                s.fijosCargados === 0 && "cargar el personal y los costos fijos",
+              ]
+                .filter(Boolean)
+                .join(", ")}
+              . Podés cerrarla igual y reabrirla si hace falta.
+            </p>
+          )}
+          <label className="block">
+            <span className="etiqueta">Nota para acordarte (opcional)</span>
+            <input className="campo" maxLength={300} placeholder="Ej.: llovió jueves y viernes" value={nota} onChange={(e) => setNota(e.target.value)} />
+          </label>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="boton-secundario" onClick={() => setCerrando(false)} disabled={procesando}>
+              Cancelar
+            </button>
+            <button type="button" className="boton-primario" onClick={cerrarOReabrir} disabled={procesando}>
+              {procesando ? "Cerrando…" : "Cerrar semana"}
+            </button>
+          </div>
+        </div>
+      </Modal>
+      <Confirmar
+        abierto={cerrando && Boolean(s.cierre)}
+        titulo="Reabrir la semana"
+        mensaje="Los números se vuelven a calcular con los precios y costos de hoy. Sirve para corregir algo; después cerrala de nuevo."
+        textoConfirmar="Reabrir"
+        peligro={false}
+        procesando={procesando}
+        onConfirmar={cerrarOReabrir}
+        onCancelar={() => setCerrando(false)}
+      />
     </section>
   );
 }

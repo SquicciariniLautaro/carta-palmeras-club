@@ -8,7 +8,7 @@ import { IconoCheck, IconoImpresora } from "../ui/Iconos";
 import Modal from "../ui/Modal";
 import FormPagos from "./FormPagos";
 import { PAGO_INICIAL, pagoUsaCaja, pagosConMontos, validarPago } from "./pagosUtils";
-import { faltaCobrar, pagadoDeVenta, unidadesDeVenta, valorRegalos } from "./ventasUtils";
+import { faltaCobrar, pagadoDeVenta, unidadesDeVenta, valorSinCargo } from "./ventasUtils";
 
 function Contenido({ venta, onCerrar, onCobrada }) {
   const { caja } = useCaja();
@@ -19,7 +19,7 @@ function Contenido({ venta, onCerrar, onCobrada }) {
   // Si ya pagó una parte (seña), se cobra solo lo que falta
   const total = faltaCobrar(venta);
   const pagado = pagadoDeVenta(venta);
-  const regalos = valorRegalos(venta.venta_items);
+  const sinCargo = valorSinCargo(venta.venta_items);
   const sinNadaQueCobrar = total === 0;
   const unidades = unidadesDeVenta(venta);
 
@@ -54,7 +54,7 @@ function Contenido({ venta, onCerrar, onCobrada }) {
             Cuenta {formatearPesos(venta.total)} − ya pagó {formatearPesos(pagado)}
           </p>
         )}
-        {regalos > 0 && <p className="cifras mt-1 text-xs font-semibold text-regalo">Incluye regalos por {formatearPesos(regalos)} (no se cobran)</p>}
+        {sinCargo > 0 && <p className="cifras mt-1 text-xs font-semibold text-sincargo">Incluye productos sin cargo por {formatearPesos(sinCargo)}</p>}
       </div>
 
       <details className="rounded-xl bg-fondo p-3 text-sm">
@@ -66,7 +66,7 @@ function Contenido({ venta, onCerrar, onCobrada }) {
                 <strong>{i.cantidad}x</strong> {i.nombre}
                 {i.detalle && <span className="text-tinta-suave"> · {i.detalle}</span>}
               </span>
-              <span className="cifras shrink-0">{i.regalo ? "Regalo" : formatearPesos(i.subtotal)}</span>
+              <span className="cifras shrink-0">{i.regalo ? "Sin cargo" : formatearPesos(i.subtotal)}</span>
             </li>
           ))}
         </ul>

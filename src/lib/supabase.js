@@ -18,6 +18,19 @@ export const supabase = createClient(
   claveAnonima || "falta-configurar"
 );
 
+// Trae todas las filas de una consulta. Supabase corta en 1000 sin avisar: va de
+// a tandas. armar: () => consulta nueva, siempre con el mismo orden.
+const POR_TANDA = 1000;
+export async function traerTodo(armar) {
+  const filas = [];
+  for (;;) {
+    const { data, error } = await armar().range(filas.length, filas.length + POR_TANDA - 1);
+    if (error) throw error;
+    filas.push(...data);
+    if (data.length < POR_TANDA) return filas;
+  }
+}
+
 // Convierte los errores de Supabase/Postgres en mensajes en español.
 export function mensajeDeError(error, porDefecto = "Ocurrió un error. Probá de nuevo.") {
   if (!error) return porDefecto;

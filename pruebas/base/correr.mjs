@@ -478,7 +478,7 @@ await prueba("la actualización corrige los arqueos cerrados", async () => {
 // ---------------------------------------------------------------------------
 console.log("\nRentabilidad: costos y recetas");
 // Cada prueba mira solo lo que agrega: se compara contra la foto de antes
-const HOY = (await uno("select (now() at time zone 'America/Argentina/Buenos_Aires')::date::text as d")).d;
+const HOY = (await uno("select _jornada(now())::text as d")).d;
 const MANANA = (await uno("select ($1::date + 1)::text as d", [HOY])).d;
 const datos = () => como(DUENO, () => uno("select datos_rentabilidad($1, $2) as r", [HOY, MANANA])).then((x) => x.r);
 const linea = (d, nombre, variante = "") => d.productos.find((p) => p.nombre === nombre && p.variante === variante) ?? { unidades: 0, ventas: 0, costo: 0, sin_costo: 0 };
@@ -660,6 +660,198 @@ await rechaza("el empleado no pide el control de stock", () => como(EMPLEADO, ()
 await rechaza("el empleado no carga compras con precio", () => como(EMPLEADO, () => q("select registrar_compra('[]'::jsonb)")), "solo el dueño");
 await rechaza("la carta no llama a la rentabilidad", () => anonimo(() => q("select datos_rentabilidad($1, $2)", [HOY, MANANA])), "permission denied");
 await rechaza("nadie calcula costos por fuera", () => como(EMPLEADO, () => q("select _costo_comida($1, '')", [PAPAS])), "permission denied");
+
+// ---------------------------------------------------------------------------
+// Más arriba se volvieron a correr actualizaciones viejas, que pisan funciones
+await db.exec(leerSql(actualizaciones().at(-1)));
+console.log("\nRediseño: jornada de 6 a 6");
+await prueba("la madrugada es de la noche anterior y la semana corta el lunes a las 6", async () => {
+  const j = async (t) => (await uno("select _jornada($1::timestamptz)::text as d", [t])).d;
+  igual(await j("2026-12-28 02:30-03"), "2026-12-27", "lunes 2:30 → domingo");
+  igual(await j("2026-12-28 05:59-03"), "2026-12-27", "lunes 5:59 → domingo");
+  igual(await j("2026-12-28 06:00-03"), "2026-12-28", "lunes 6:00 → lunes");
+  igual((await uno("select _inicio_jornada('2026-12-28') = '2026-12-28 06:00-03'::timestamptz as r")).r, true, "inicio");
+});
+
+console.log("\nRediseño: promos");
+const JORNADA = (await uno("select _jornada(now())::text as d")).d;
+const dia = async (n) => (await uno("select ($1::date + $2::int)::text as d", [JORNADA, n])).d;
+const guardarPromo = (quien, p) => como(quien, () => uno("select guardar_promo($1::jsonb) as id", [J({ desde: JORNADA, activa: true, ...p })])).then((x) => x.id);
+const lineasDe = (v) => q("select nombre, detalle, precio_unitario::float as precio, cantidad, subtotal::float, regalo, precio_lista::float as lista, promo_nombre, promo_grupo from venta_items where venta_id = $1 order by promo_grupo nulls first, regalo, precio_unitario desc", [v.id]);
+const precio = async (c, v = "") => Number((await uno("select _precio_lista($1, $2) as p", [c, v])).p);
+const pCoca = await precio(COCA), pPapas = await precio(PAPAS), pDoble = await precio(BURGUER, "Doble");
+await rechaza("el empleado no crea promos", () => guardarPromo(EMPLEADO, { nombre: "x", tipo: "precio", precio: 1, items: [{ comida_id: COCA }] }), "solo el dueño");
+await rechaza("una promo sin precio no se guarda", () => guardarPromo(DUENO, { nombre: "x", tipo: "precio", items: [{ comida_id: COCA }] }), "promos_valores");
+await rechaza("un combo más caro que por separado no se guarda", () =>
+  guardarPromo(DUENO, { nombre: "x", tipo: "combo", precio: 999999, items: [{ comida_id: COCA }, { comida_id: PAPAS }] }), "menos que los productos");
+let pDesc;
+await prueba("20% en la doble: se aplica solo, y guarda el precio de lista", async () => {
+  pDesc = await guardarPromo(DUENO, { nombre: "20% doble", tipo: "porcentaje", porcentaje: 20, items: [{ comida_id: BURGUER, variante: "Doble" }] });
+  const v = await como(EMPLEADO, () => venta([{ comida_id: BURGUER, cantidad: 2, variante: "Doble" }, { comida_id: BURGUER, cantidad: 1, variante: "Simple" }], EFECTIVO));
+  const l = await lineasDe(v);
+  const d = l.find((x) => x.detalle.startsWith("Doble"));
+  igual(`${d.precio} ${d.lista} ${d.promo_nombre}`, `${Math.round(pDoble * 0.8)} ${pDoble} 20% doble`, "doble");
+  igual(l.find((x) => x.detalle.startsWith("Simple")).promo_nombre, null, "la simple no");
+});
+await prueba("la carta no la cobra rebajada si no está marcada para la carta", async () => {
+  igual((await anonimo(() => q("select id from promos"))).length, 0, "la carta no la ve");
+  const r = (await anonimo(() => uno("select crear_pedido($1::jsonb, 'Ana', null, '3884131570') as r", [J([{ comida_id: BURGUER, cantidad: 1, variante: "Doble" }])]))).r;
+  igual(Number(r.total), pDoble, "total");
+  await guardarPromo(DUENO, { id: pDesc, nombre: "20% doble", tipo: "porcentaje", porcentaje: 20, en_carta: true, items: [{ comida_id: BURGUER, variante: "Doble" }] });
+  igual((await anonimo(() => q("select id from promos"))).length, 1, "ahora la ve");
+  igual((await anonimo(() => q("select promo_id from promo_items"))).length, 1, "y sus productos");
+  const r2 = (await anonimo(() => uno("select crear_pedido($1::jsonb, 'Ana', null, '3884131570') as r", [J([{ comida_id: BURGUER, cantidad: 1, variante: "Doble" }])]))).r;
+  igual(Number(r2.total), Math.round(pDoble * 0.8), "total con promo");
+});
+await prueba("vencida, futura, apagada o de otro día no se aplica", async () => {
+  const total = async () => Number((await como(EMPLEADO, () => venta([{ comida_id: BURGUER, cantidad: 1, variante: "Doble" }], EFECTIVO))).total);
+  const dow = (await uno("select extract(dow from $1::date)::int as d", [JORNADA])).d;
+  const base = { id: pDesc, nombre: "20% doble", tipo: "porcentaje", porcentaje: 20, items: [{ comida_id: BURGUER, variante: "Doble" }] };
+  for (const [que, extra] of [["vencida", { desde: await dia(-5), hasta: await dia(-1) }], ["futura", { desde: await dia(1) }], ["apagada", { activa: false }], ["otro día", { dias: [(dow + 1) % 7] }]]) {
+    await guardarPromo(DUENO, { ...base, ...extra });
+    igual(await total(), pDoble, que);
+  }
+  await guardarPromo(DUENO, { ...base, dias: [dow], hasta: JORNADA });
+  igual(await total(), Math.round(pDoble * 0.8), "hoy sí");
+  await como(DUENO, () => q("update promos set activa = false where id = $1", [pDesc]));
+});
+let vCombo, combo;
+await prueba("combo: reparte el precio, descuenta el stock y suma justo", async () => {
+  const antes = await stock(COCA);
+  const comboPrecio = pDoble + pPapas + 2 * pCoca - 1001;
+  combo = await guardarPromo(DUENO, { nombre: "Combo noche", tipo: "combo", precio: comboPrecio, items: [{ comida_id: BURGUER, variante: "Doble" }, { comida_id: PAPAS }, { comida_id: COCA, cantidad: 2 }] });
+  vCombo = await como(EMPLEADO, () => venta([{ promo_id: combo, cantidad: 3 }]));
+  igual(Number(vCombo.total), comboPrecio * 3, "total");
+  igual(antes - (await stock(COCA)), 6, "cocas");
+  const l = await lineasDe(vCombo);
+  igual(l.reduce((a, x) => a + x.subtotal, 0), comboPrecio * 3, "líneas");
+  igual(l.every((x) => Number.isInteger(x.precio) && x.promo_grupo === l[0].promo_grupo && x.precio * x.cantidad === x.subtotal), true, "pesos enteros y mismo grupo");
+});
+await rechaza("de un combo no se saca un producto suelto", async () => {
+  const items = await q("select id, cantidad from venta_items where venta_id = $1", [vCombo.id]);
+  await como(EMPLEADO, () => q("select editar_venta($1, $2::jsonb)", [vCombo.id, J(items.slice(1))]));
+}, "todos juntos");
+await prueba("el combo entero sí se saca", async () => {
+  const items = await q("select id, cantidad from venta_items where venta_id = $1", [vCombo.id]);
+  const v = await como(EMPLEADO, () => uno("select editar_venta($1, $2::jsonb, $3::jsonb) as r", [vCombo.id, "[]", J([{ comida_id: PAPAS, cantidad: 1 }])])).catch((e) => { throw new Error(e.message + " " + items.length); });
+  igual(Number(v.r.total), pPapas, "queda lo nuevo");
+});
+await prueba("2x1: paga una, lleva dos y descuenta las dos", async () => {
+  const antes = await stock(COCA);
+  const p = await guardarPromo(DUENO, { nombre: "2x1 coca", tipo: "nxm", lleva: 2, paga: 1, items: [{ comida_id: COCA }] });
+  const v = await como(EMPLEADO, () => venta([{ promo_id: p, comida_id: COCA, cantidad: 2 }], EFECTIVO));
+  igual(Number(v.total), pCoca * 2, "total");
+  igual(antes - (await stock(COCA)), 4, "stock");
+  igual((await lineasDe(v)).map((x) => `${x.cantidad} ${x.precio} ${x.regalo}`).join(), `2 ${pCoca} false,2 0 true`, "líneas");
+});
+await prueba("dos combos en la misma cuenta quedan separados", async () => {
+  const v = await como(EMPLEADO, () => venta([{ promo_id: combo, cantidad: 1 }]));
+  await como(EMPLEADO, () => q("select sumar_a_cuenta($1, $2::jsonb)", [v.id, J([{ promo_id: combo, cantidad: 1 }])]));
+  igual(new Set((await lineasDe(v)).map((x) => x.promo_grupo)).size, 2, "grupos");
+  await como(EMPLEADO, () => q("update ventas set estado = 'cancelado' where id = $1", [v.id]));
+});
+await rechaza("la carta no compra un combo interno", () => anonimo(() => q("select crear_pedido($1::jsonb, 'Ana', null, '3884131570')", [J([{ promo_id: combo, cantidad: 1 }])])), "ya no está disponible");
+await prueba("un producto sin cargo se anota como sin cargo", async () => {
+  const v = await como(EMPLEADO, () => venta([{ comida_id: PAPAS, cantidad: 1, regalo: true }], []));
+  igual((await lineasDe(v))[0].detalle, "Sin cargo", "detalle");
+});
+
+console.log("\nRediseño: compras, conteo del lunes y semana");
+const LUNES = (await uno("select date_trunc('week', $1::date)::date::text as d", [JORNADA])).d;
+const sem = async (n) => (await uno("select ($1::date + 7 * $2::int)::text as d", [LUNES, n])).d;
+const semana = async (d) => (await como(DUENO, () => uno("select rentabilidad_semanas($1) as r", [d]))).r[0];
+const cosa = (s, i) => s.stock.find((x) => x.id === i);
+const compra = (quien, items, fecha = null, pago = null) =>
+  como(quien, () => uno("select cargar_compra($1::jsonb, $2, 'Proveedor', $3) as t", [J(items), fecha, pago])).then((x) => Number(x.t));
+const HARINA = (await como(DUENO, () => uno("insert into insumos (nombre, unidad, grupo) values ('Harina', 'kg', 'cocina') returning id"))).id;
+const VIEJA = await sem(-2), ANTERIOR = await sem(-1);
+await prueba("el empleado anota lo que llega, sin precio", async () => {
+  const antes = await stock(COCA);
+  igual(await compra(EMPLEADO, [{ comida_id: COCA, cantidad: 6 }, { insumo_id: HARINA, cantidad: 2.5 }]), 0, "total");
+  igual((await stock(COCA)) - antes, 6, "coca");
+  const m = (await como(EMPLEADO, () => uno("select mercaderia() as r"))).r;
+  igual(m.some((x) => "costo" in x || "precio" in x || "total" in x), false, "sin precios ni costos");
+  igual(m.some((x) => x.id === HARINA), true, "ve los insumos");
+});
+await rechaza("el empleado no le pone precio", () => compra(EMPLEADO, [{ comida_id: COCA, cantidad: 1, total: 100 }]), "solo el dueño");
+await rechaza("el empleado no cambia la fecha", () => compra(EMPLEADO, [{ comida_id: COCA, cantidad: 1 }], VIEJA), "solo el dueño");
+await prueba("el dueño le pone el precio después y queda el costo por kilo", async () => {
+  const c = (await como(DUENO, () => uno("select compras_periodo($1, $1::date + 7) as r", [LUNES]))).r.find((x) => x.nombre === "Harina");
+  await como(DUENO, () => q("select costear_compra('insumo', $1, 5000)", [c.id]));
+  igual((await uno("select costo from insumos where id = $1", [HARINA])).costo, 2000, "costo por kilo");
+});
+await prueba("la compra pagada anota un gasto por rubro, marcado como mercadería", async () => {
+  await compra(DUENO, [{ comida_id: COCA, cantidad: 1, total: 1500 }, { insumo_id: HARINA, cantidad: 1, total: 2100 }], null, "transferencia");
+  const g = await q("select categoria, area, monto::float, es_compra from gastos where proveedor = 'Proveedor' order by categoria");
+  igual(g.map((x) => `${x.categoria} ${x.area} ${x.monto} ${x.es_compra}`).join(), "Bebidas kiosco 1500 true,Mercadería e insumos cocina 2100 true", "gastos");
+});
+await prueba("inicial 10 + compras 5 − final 3 = 12 kg usados, con lo contado", async () => {
+  const contar = (f, n) => como(DUENO, () => q("select guardar_conteo($1, $2::jsonb)", [f, J([{ insumo_id: HARINA, contado: n }])]));
+  await contar(VIEJA, 10);
+  await db.query("update conteos set ajuste = 0 where fecha = $1", [VIEJA]);
+  await compra(DUENO, [{ insumo_id: HARINA, cantidad: 5, total: 10500 }], VIEJA);
+  await contar(ANTERIOR, 3);
+  await db.query("update conteos set ajuste = 0 where fecha = $1", [ANTERIOR]);
+  const h = cosa(await semana(VIEJA), HARINA);
+  igual(`${h.inicial} ${h.compras} ${h.final} ${h.inicial_contado}`, "10 5 3 true", "harina");
+  igual(cosa(await semana(ANTERIOR), HARINA).inicial, 3, "el final es el inicial de la siguiente");
+});
+await prueba("contar el lunes a la tarde: lo vendido y lo que entró desde las 6 no ensucia", async () => {
+  const hay = await stock(COCA);
+  const s = await uno("select (select coalesce(sum(cantidad), 0) from _salidas_kiosco(_inicio_jornada($1), now()) where comida_id = $2)::int as v, (select coalesce(sum(cantidad), 0) from _compras_stock($1, 'infinity') where id = $2)::int as c", [LUNES, COCA]);
+  await como(DUENO, () => q("select guardar_conteo($1, $2::jsonb)", [LUNES, J([{ comida_id: COCA, contado: hay - 1 }])]));
+  igual(await stock(COCA), hay - 1, "stock de la caja = lo contado");
+  igual(cosa(await semana(LUNES), COCA).inicial, hay - 1 + s.v - s.c, "inicial a las 6 h");
+  await como(DUENO, () => q("select guardar_conteo($1, $2::jsonb)", [LUNES, J([{ comida_id: COCA, contado: hay }])]));
+  igual(await stock(COCA), hay, "corregir el conteo corrige el stock");
+});
+await rechaza("el conteo es solo los lunes", async () => { const m = await dia(0); await como(DUENO, () => q("select guardar_conteo((date_trunc('week', $1::date) + interval '1 day')::date, '[]')", [m])); }, "los lunes");
+await rechaza("el empleado no cuenta", () => como(EMPLEADO, () => q("select guardar_conteo($1, '[]')", [LUNES])), "solo el dueño");
+await prueba("los 7 días suman lo mismo que las ventas cobradas de la semana", async () => {
+  const s = await semana(LUNES);
+  igual(s.dias.length, 7, "días");
+  igual(s.dias.reduce((a, d) => a + d.noche + d.mediodia + d.cancha, 0), s.productos.reduce((a, p) => a + p.ventas, 0), "total");
+  igual(s.productos.some((p) => p.sin_cargo > 0), true, "informa lo que salió sin cargo");
+  igual(s.bonificado.promos > 0 && s.bonificado.cortesias > 0, true, "bonificado");
+});
+await rechaza("la semana en curso no se cierra", () => como(DUENO, () => q("select cerrar_semana($1)", [LUNES])), "todavía no terminó");
+await prueba("cerrar la semana congela los números", async () => {
+  await como(DUENO, () => q("select cerrar_semana($1, 'Todo contado')", [VIEJA]));
+  await como(DUENO, () => q("update insumos set costo = 99999 where id = $1", [HARINA]));
+  const s = await semana(VIEJA);
+  igual(`${s.cierre.nota} ${cosa(s, HARINA).costo !== 99999}`, "Todo contado true", "foto");
+  igual((await semana(ANTERIOR)).cierre, null, "las otras siguen abiertas");
+});
+await rechaza("en una semana cerrada no entran compras", () => compra(DUENO, [{ insumo_id: HARINA, cantidad: 1 }], VIEJA), "ya está cerrada");
+await prueba("reabrirla la vuelve a dejar editable", async () => {
+  await como(DUENO, () => q("select reabrir_semana($1)", [VIEJA]));
+  await compra(DUENO, [{ insumo_id: HARINA, cantidad: 1 }], VIEJA);
+});
+await prueba("borrar una compra vuelve atrás el stock", async () => {
+  await compra(DUENO, [{ comida_id: AGUA, cantidad: 7 }]);
+  const antes = await stock(AGUA);
+  const c = (await como(DUENO, () => uno("select compras_periodo($1, $1::date + 7) as r", [LUNES]))).r.find((x) => x.nombre === "Agua mineral 500 ml" && x.cantidad === 7);
+  await como(DUENO, () => q("select borrar_compra('producto', $1)", [c.id]));
+  igual(antes - (await stock(AGUA)), 7, "agua");
+});
+await prueba("personal por turno y por semana", async () => {
+  const f = await como(DUENO, () => q("insert into costos_fijos (nombre, rubro, modo, monto, cantidad, pct_cocina, pct_kiosco, pct_cancha) values ('Mozo', 'personal', 'turno', 12000, 6, 100, 0, 0), ('Delivery', 'personal', 'semanal', 60000, 1, 100, 0, 0) returning mensual::float"));
+  igual(f.map((x) => x.mensual).join(), "312000,260000", "por mes");
+});
+await prueba("evolución de varias semanas y promedio de platos", async () => {
+  igual((await como(DUENO, () => uno("select rentabilidad_semanas($1, 8) as r", [LUNES]))).r.length, 8, "semanas");
+  const p = (await como(DUENO, () => uno("select promedio_ventas() as r"))).r;
+  igual(p.platos > 0 && p.kiosco > 0, true, "promedio");
+});
+for (const t of ["insumo_compras", "conteos", "semanas_cerradas"]) {
+  await prueba(`el empleado no ve ${t}`, async () => igual((await como(EMPLEADO, () => q(`select * from ${t}`))).length, 0, "filas"));
+  await rechaza(`la carta no puede leer ${t}`, () => anonimo(() => q(`select * from ${t}`)), "permission denied");
+}
+await rechaza("el empleado no ve la semana", () => como(EMPLEADO, () => q("select rentabilidad_semanas($1)", [LUNES])), "solo el dueño");
+await prueba("el empleado no apaga promos", async () => {
+  await como(EMPLEADO, () => q("update promos set activa = false where id = $1", [combo]));
+  igual((await uno("select activa from promos where id = $1", [combo])).activa, true, "activa");
+});
 
 const { fallas, total } = resultado();
 console.log(fallas ? `\n${fallas} de ${total} pruebas fallaron\n` : `\nLas ${total} pruebas dieron bien\n`);

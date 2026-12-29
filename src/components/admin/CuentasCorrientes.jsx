@@ -5,11 +5,14 @@ import { formatearFechaHora, formatearPesos, normalizarTexto } from "../../lib/f
 import { descargarExcel } from "../../lib/excel";
 import { hojaCuentas, hojaEstadoCuenta } from "../../lib/reportes";
 import { useCaja, useClientes } from "../../hooks/useCaja";
+import { usePaginas } from "../../hooks/usePaginas";
 import { useRol } from "../../hooks/useRol";
 import { IconoBuscar, IconoCheck, IconoEditar, IconoExcel, IconoMas, IconoOjo, IconoUsuario } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
 import Confirmar from "../ui/Confirmar";
 import Modal from "../ui/Modal";
+import Paginas from "../ui/Paginas";
+import TablaPaginada from "../ui/TablaPaginada";
 import { AvisoCajaCerrada } from "./FormPagos";
 import { TURNOS } from "./ventasUtils";
 
@@ -137,7 +140,6 @@ function DetalleCuenta({ cliente, onCerrar, onCambio, onEditar }) {
   const [monto, setMonto] = useState("");
   const [metodo, setMetodo] = useState("efectivo");
   const [nota, setNota] = useState("");
-  const [abierta, setAbierta] = useState(null);
   const [confirmarCierre, setConfirmarCierre] = useState(false);
   const [ocupado, setOcupado] = useState(false);
   const [perdonando, setPerdonando] = useState(false);
@@ -376,24 +378,7 @@ function DetalleCuenta({ cliente, onCerrar, onCambio, onEditar }) {
         ) : movimientos.length === 0 ? (
           <p className="rounded-xl bg-fondo p-4 text-center text-tinta-suave">Todavía no tiene movimientos.</p>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-borde">
-            <table className="cifras w-full min-w-[560px] text-left">
-              <thead className="bg-fondo text-xs text-tinta-suave">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Fecha</th>
-                  <th className="px-3 py-2 font-medium">Concepto</th>
-                  <th className="px-3 py-2 text-right font-medium">Debe</th>
-                  <th className="px-3 py-2 text-right font-medium">Haber</th>
-                  <th className="px-3 py-2 text-right font-medium">Saldo</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...movimientos].reverse().map((m) => (
-                  <FilaMovimiento key={m.id} m={m} abierta={abierta === m.id} onAlternar={() => setAbierta(abierta === m.id ? null : m.id)} />
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Movimientos movimientos={movimientos} />
         )}
       </div>
 
@@ -436,48 +421,55 @@ function DetalleCuenta({ cliente, onCerrar, onCambio, onEditar }) {
   );
 }
 
-// Una fila del estado de cuenta. Los consumos se despliegan para ver su comanda.
-function FilaMovimiento({ m, abierta, onAlternar }) {
+// Estado de cuenta, de a 10, del más nuevo al más viejo. Los consumos se
+// despliegan para ver su comanda.
+function Movimientos({ movimientos }) {
+  const [abierta, setAbierta] = useState(null);
+  const { visibles, paginador } = usePaginas([...movimientos].reverse(), 10);
   return (
-    <>
-      <tr className="border-t border-borde/60 align-top">
-        <td className="px-3 py-2 whitespace-nowrap text-xs">{formatearFechaHora(m.fecha)}</td>
-        <td className="px-3 py-2">
-          {m.venta ? (
-            <button type="button" className="text-left underline-offset-2 hover:underline" onClick={onAlternar} aria-expanded={abierta}>
-              {m.concepto} <span className="text-xs text-tinta-suave">{abierta ? "(ocultar comanda)" : "(ver comanda)"}</span>
-            </button>
-          ) : (
-            m.concepto
-          )}
-        </td>
-        <td className="px-3 py-2 text-right">{m.debe ? formatearPesos(m.debe) : ""}</td>
-        <td className={`px-3 py-2 text-right ${m.perdon ? "text-regalo" : "text-emerald-700"}`}>{m.haber ? formatearPesos(m.haber) : ""}</td>
-        <td className="px-3 py-2 text-right font-semibold">{formatearPesos(m.saldo)}</td>
-      </tr>
-      {abierta && m.venta && (
-        <tr>
-          <td />
-          <td colSpan={4} className="px-3 pb-3">
-            <ul className="space-y-0.5 rounded-lg bg-fondo p-2.5 text-xs">
-              {(m.venta.venta_items ?? []).map((i) => (
-                <li key={i.id} className="flex justify-between gap-3">
-                  <span>
-                    <strong>{i.cantidad}x</strong> {i.nombre}
-                    {i.detalle && <span className="text-tinta-suave"> · {i.detalle}</span>}
-                  </span>
-                  <span>{formatearPesos(i.subtotal)}</span>
+    <div className="space-y-3">
+      <ul className="cifras divide-y divide-borde/60 rounded-xl border border-borde">
+        {visibles.map((m) => (
+          <li key={m.id} className="px-3 py-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p>{m.concepto}</p>
+                <p className="text-xs text-tinta-suave">{formatearFechaHora(m.fecha)}</p>
+              </div>
+              <div className="shrink-0 text-right">
+                <p className={`font-semibold ${m.perdon ? "text-sincargo" : m.haber ? "text-emerald-700" : ""}`}>
+                  {m.haber ? `− ${formatearPesos(m.haber)}` : `+ ${formatearPesos(m.debe)}`}
+                </p>
+                <p className="text-xs text-tinta-suave">Saldo {formatearPesos(m.saldo)}</p>
+              </div>
+            </div>
+            {m.venta && (
+              <button type="button" className="min-h-9 text-xs font-medium text-tinta-suave underline underline-offset-2 hover:text-tinta" onClick={() => setAbierta(abierta === m.id ? null : m.id)} aria-expanded={abierta === m.id}>
+                {abierta === m.id ? "Ocultar lo que consumió" : "Ver lo que consumió"}
+              </button>
+            )}
+            {abierta === m.id && m.venta && (
+              <ul className="space-y-0.5 rounded-lg bg-fondo p-2.5 text-xs">
+                {(m.venta.venta_items ?? []).map((i) => (
+                  <li key={i.id} className="flex justify-between gap-3">
+                    <span>
+                      <strong>{i.cantidad}x</strong> {i.nombre}
+                      {i.detalle && <span className="text-tinta-suave"> · {i.detalle}</span>}
+                    </span>
+                    <span>{formatearPesos(i.subtotal)}</span>
+                  </li>
+                ))}
+                <li className="flex justify-between gap-3 border-t border-borde pt-1 font-semibold">
+                  <span>Total de la cuenta #{m.venta.numero}</span>
+                  <span>{formatearPesos(m.venta.total)}</span>
                 </li>
-              ))}
-              <li className="flex justify-between gap-3 border-t border-borde pt-1 font-semibold">
-                <span>Total de la cuenta #{m.venta.numero}</span>
-                <span>{formatearPesos(m.venta.total)}</span>
-              </li>
-            </ul>
-          </td>
-        </tr>
-      )}
-    </>
+              </ul>
+            )}
+          </li>
+        ))}
+      </ul>
+      <Paginas paginador={paginador} nombre="movimientos" />
+    </div>
   );
 }
 
@@ -488,6 +480,29 @@ const FILTROS = [
 ];
 
 // Cuentas corrientes de clientes (fiado): saldo, estado de cuenta y cobros
+const COLUMNAS_CLIENTE = [
+  {
+    titulo: "Cliente",
+    enTarjeta: "titulo",
+    celda: (c) => (
+      <>
+        <span className="flex items-center gap-2 font-semibold">
+          <IconoUsuario className="size-4 shrink-0 text-tinta-suave" /> {c.nombre}
+        </span>
+        {!c.activo && <span className="text-xs font-normal text-tinta-suave">De baja</span>}
+      </>
+    ),
+  },
+  { titulo: "Teléfono", celda: (c) => c.telefono || "—" },
+  { titulo: "Último movimiento", celda: (c) => (c.ultimo_movimiento ? formatearFechaHora(c.ultimo_movimiento) : "—") },
+  {
+    titulo: "Saldo",
+    derecha: true,
+    enTarjeta: "valor",
+    celda: (c) => <span className={`font-bold ${Number(c.saldo) > 0 ? "text-brasa" : "text-emerald-700"}`}>{formatearPesos(c.saldo)}</span>,
+  },
+];
+
 export default function CuentasCorrientes() {
   const { clientes, cargando, recargar } = useClientes();
   const [busqueda, setBusqueda] = useState("");
@@ -579,39 +594,19 @@ export default function CuentasCorrientes() {
           {clientes.length === 0 ? "Todavía no hay cuentas corrientes. Creá una o elegí Cuenta corriente al cobrar una venta." : "No hay clientes con ese filtro."}
         </div>
       ) : (
-        <div className="tarjeta overflow-x-auto">
-          <table className="cifras w-full min-w-[640px] text-left text-sm">
-            <thead className="text-xs text-tinta-suave">
-              <tr className="border-b border-borde">
-                <th className="px-3 py-2.5 font-medium">Cliente</th>
-                <th className="px-3 py-2.5 font-medium">Teléfono</th>
-                <th className="px-3 py-2.5 font-medium">Último movimiento</th>
-                <th className="px-3 py-2.5 text-right font-medium">Saldo</th>
-                <th className="px-3 py-2.5 text-right font-medium">Cuenta</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lista.map((c) => (
-                <tr key={c.id} className={`border-b border-borde/60 last:border-0 hover:bg-borde/30 ${c.activo ? "" : "opacity-60"}`}>
-                  <td className="px-3 py-2.5">
-                    <span className="flex items-center gap-2 font-semibold">
-                      <IconoUsuario className="size-4 text-tinta-suave" /> {c.nombre}
-                    </span>
-                    {!c.activo && <span className="text-xs text-tinta-suave">De baja</span>}
-                  </td>
-                  <td className="px-3 py-2.5 text-tinta-suave">{c.telefono || "—"}</td>
-                  <td className="px-3 py-2.5 whitespace-nowrap text-tinta-suave">{c.ultimo_movimiento ? formatearFechaHora(c.ultimo_movimiento) : "—"}</td>
-                  <td className={`px-3 py-2.5 text-right font-bold ${Number(c.saldo) > 0 ? "text-brasa" : "text-emerald-700"}`}>{formatearPesos(c.saldo)}</td>
-                  <td className="px-3 py-2.5 text-right">
-                    <button type="button" className="boton-secundario px-3 py-1.5 text-xs" onClick={() => setVerId(c.id)}>
-                      <IconoOjo className="size-4" /> Ver cuenta
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <TablaPaginada
+          columnas={COLUMNAS_CLIENTE}
+          filas={lista}
+          porPagina={15}
+          reinicio={`${busqueda}-${filtro}`}
+          nombre="clientes"
+          claseFila={(c) => (c.activo ? "" : "opacity-60")}
+          acciones={(c) => (
+            <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={() => setVerId(c.id)}>
+              <IconoOjo className="size-4" /> Ver cuenta
+            </button>
+          )}
+        />
       )}
 
       <Modal abierto={Boolean(ver)} onCerrar={() => setVerId(null)} titulo="Cuenta corriente" ancho="max-w-3xl">

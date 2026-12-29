@@ -1,4 +1,6 @@
+import { useRef, useState } from "react";
 import { formatearPrecio } from "../../lib/formato";
+import { usePaginas } from "../../hooks/usePaginas";
 import {
   IconoBasura,
   IconoCampana,
@@ -13,16 +15,25 @@ import {
   IconoReloj,
   IconoWhatsApp,
 } from "../ui/Iconos";
+import Paginas from "../ui/Paginas";
 import { ESTADOS, ESTADOS_ABIERTOS, esEnvio, nombreEstado, siguientePaso, tiempoDesde } from "./ventasUtils";
 
 // Minutos que puede esperar un pedido en cada estado antes de marcarse como demorado
 const ESPERA_MAXIMA = { pendiente: 5, en_preparacion: 40, enviado: 40, entregado: 20 };
 
+function estaDemorado(venta, ahora) {
+  const minutos = (ahora - new Date(venta.created_at).getTime()) / 60000;
+  return minutos > (ESPERA_MAXIMA[venta.estado] ?? 60) + (venta.estado === "pendiente" ? 0 : 20);
+}
+
+// Pedidos que se ven apilados debajo de la tarjeta abierta, en cada columna
+const EN_LA_PILA = 4;
+
 const COLUMNAS = [
-  { estado: "pendiente", titulo: "Nuevos", ayuda: "Confirmalos y avisale al cliente", Icono: IconoCampana },
-  { estado: "en_preparacion", titulo: "En preparación", ayuda: "En la cocina", Icono: IconoCocina },
-  { estado: "enviado", titulo: "En camino / listos", ayuda: "Delivery, retiro o servido", Icono: IconoMoto },
-  { estado: "entregado", titulo: "Entregados", ayuda: "Falta cobrar y cerrar la cuenta", Icono: IconoCheck },
+  { estado: "pendiente", titulo: "Nuevos", corto: "Nuevos", ayuda: "Confirmalos y avisale al cliente", Icono: IconoCampana },
+  { estado: "en_preparacion", titulo: "En preparación", corto: "Cocina", ayuda: "En la cocina", Icono: IconoCocina },
+  { estado: "enviado", titulo: "En camino / listos", corto: "En camino", ayuda: "Delivery, retiro o servido", Icono: IconoMoto },
+  { estado: "entregado", titulo: "Entregados", corto: "Por cobrar", ayuda: "Falta cobrar y cerrar la cuenta", Icono: IconoCheck },
 ];
 
 const PASOS_CORTOS = { pendiente: "Nuevo", en_preparacion: "Cocina", enviado: "Camino", entregado: "Entregado" };
@@ -103,8 +114,7 @@ function Accion({ onClick, etiqueta, children, peligro = false, disabled }) {
 }
 
 function TarjetaPedido({ venta, ahora, procesando, onAvanzar, onCobrar, onVer, onEditar, onCancelar, onAvisar, onImprimir }) {
-  const minutos = (ahora - new Date(venta.created_at).getTime()) / 60000;
-  const demorado = minutos > (ESPERA_MAXIMA[venta.estado] ?? 60) + (venta.estado === "pendiente" ? 0 : 20);
+  const demorado = estaDemorado(venta, ahora);
   const paso = siguientePaso(venta);
   const nuevo = venta.estado === "pendiente";
   const entregado = venta.estado === "entregado";
@@ -112,8 +122,8 @@ function TarjetaPedido({ venta, ahora, procesando, onAvanzar, onCobrar, onVer, o
   const entrega = venta.origen === "manual" ? (venta.cliente_nombre ? "En el local" : "Mostrador") : esEnvio(venta) ? "Envío" : "Retira";
 
   return (
-    <li
-      className={`tarjeta animate-entrar flex flex-col gap-3 border-l-4 p-3.5 shadow-sm ${nuevo ? "animate-latido" : ""}`}
+    <div
+      className={`tarjeta animate-entrar relative z-10 flex flex-col gap-3 border-l-4 p-3.5 shadow-sm ${nuevo ? "animate-latido" : ""}`}
       style={{ borderLeftColor: ESTADOS[venta.estado].color }}
     >
       <div className="flex items-start justify-between gap-2">
@@ -220,12 +230,107 @@ function TarjetaPedido({ venta, ahora, procesando, onAvanzar, onCobrar, onVer, o
           </Accion>
         </div>
       </div>
+    </div>
+  );
+}
+
+// Un pedido de la pila: lo justo para reconocerlo. Al tocarlo se abre arriba, y
+// la flecha lo pasa al siguiente estado sin abrirlo.
+function FilaPedido({ venta, ahora, orden, procesando, onAbrir, onAvanzar, onCobrar }) {
+  const demorado = estaDemorado(venta, ahora);
+  const paso = siguientePaso(venta);
+  const cobrar = venta.estado === "entregado";
+  return (
+    <li
+      className="tarjeta relative -mt-3 flex items-stretch rounded-t-none border-l-4 pt-3 shadow-sm"
+      style={{ borderLeftColor: ESTADOS[venta.estado].color, zIndex: 9 - orden }}
+    >
+      <button type="button" className="min-w-0 flex-1 rounded-bl-xl px-3 py-2 text-left hover:bg-borde/40" onClick={onAbrir} aria-label={`Abrir el pedido #${venta.numero} de ${venta.cliente_nombre || "sin nombre"}`}>
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 truncate text-sm">
+            <strong>#{venta.numero}</strong> {venta.cliente_nombre || "Sin nombre"}
+          </span>
+          <span className={`shrink-0 text-[11px] ${demorado ? "font-bold text-rojo" : "text-tinta-suave"}`}>{tiempoDesde(venta.created_at, ahora)}</span>
+        </span>
+        <span className="block truncate text-xs text-tinta-suave">{venta.venta_items.map((i) => `${i.cantidad}x ${i.nombre}`).join(", ")}</span>
+      </button>
+      {paso && (
+        <button
+          type="button"
+          className="m-1.5 grid w-11 shrink-0 place-items-center rounded-lg text-white hover:brightness-95 disabled:opacity-50"
+          style={{ background: ESTADOS[paso.estado].color }}
+          onClick={() => (cobrar ? onCobrar(venta) : onAvanzar(venta, paso.estado))}
+          disabled={procesando}
+          title={paso.texto}
+          aria-label={`${paso.texto}: pedido #${venta.numero}`}
+        >
+          {cobrar ? <IconoCheck className="size-5" /> : <IconoFlechaDerecha className="size-5" />}
+        </button>
+      )}
     </li>
   );
 }
 
-// Tablero de pedidos sin cobrar, de cualquier fecha: una columna por estado
+// Una columna: el pedido que más espera (o el que se tocó) se ve entero y los
+// demás quedan apilados abajo, de a pocos, para que nunca se haga una fila larga.
+function Columna({ columna, lista, ahora, visible, acciones }) {
+  const { estado, titulo, ayuda, Icono } = columna;
+  const [elegidoId, setElegidoId] = useState(null);
+  const arriba = useRef(null);
+  const abierto = lista.find((v) => v.id === elegidoId) ?? lista[0];
+  const { visibles, paginador } = usePaginas(lista.filter((v) => v !== abierto), EN_LA_PILA);
+
+  function abrir(venta) {
+    setElegidoId(venta.id);
+    arriba.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  return (
+    <div ref={arriba} className={`min-w-0 scroll-mt-32 flex-col gap-2 rounded-2xl bg-borde/40 p-2 md:flex ${visible ? "flex" : "hidden"}`}>
+      <div className="hidden items-center justify-between gap-2 rounded-xl px-3 py-2 text-white md:flex" style={{ background: ESTADOS[estado].color }}>
+        <span className="flex items-center gap-2 text-sm font-bold">
+          <Icono className={`size-4 ${estado === "pendiente" && lista.length > 0 ? "animate-timbre" : ""}`} /> {titulo}
+        </span>
+        <span className="grid min-w-6 place-items-center rounded-full bg-white/25 px-1.5 text-xs font-bold">{lista.length}</span>
+      </div>
+      <p className="px-1 text-[11px] text-tinta-suave">{ayuda}</p>
+      {!abierto ? (
+        <p className="rounded-xl border border-dashed border-borde px-3 py-6 text-center text-xs text-tinta-suave">Sin pedidos</p>
+      ) : (
+        <>
+          <div className="isolate">
+            <TarjetaPedido key={abierto.id} venta={abierto} ahora={ahora} {...acciones} />
+            {visibles.length > 0 && (
+              <ul aria-label={`Más pedidos: ${titulo.toLowerCase()}`}>
+                {visibles.map((v, i) => (
+                  <FilaPedido
+                    key={v.id}
+                    venta={v}
+                    ahora={ahora}
+                    orden={i}
+                    procesando={acciones.procesando}
+                    onAbrir={() => abrir(v)}
+                    onAvanzar={acciones.onAvanzar}
+                    onCobrar={acciones.onCobrar}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+          <Paginas paginador={paginador} nombre="en la pila" />
+        </>
+      )}
+    </div>
+  );
+}
+
+// Tablero de pedidos sin cobrar, de cualquier fecha: una columna por estado. En
+// el celular se ve un estado por vez, con botones para cambiar.
 export default function TableroPedidos({ pedidos, cargando, error, ahora, ...acciones }) {
+  const [elegido, setElegido] = useState(null);
+  const listas = Object.fromEntries(COLUMNAS.map(({ estado }) => [estado, pedidos.filter((p) => p.estado === estado)]));
+  // Si el estado elegido se quedó sin pedidos, pasa al primero que tenga
+  const enPantalla = listas[elegido]?.length ? elegido : COLUMNAS.find(({ estado }) => listas[estado].length)?.estado;
   return (
     <section className="space-y-3" aria-labelledby="tablero-titulo">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -243,35 +348,35 @@ export default function TableroPedidos({ pedidos, cargando, error, ahora, ...acc
       ) : pedidos.length === 0 ? (
         <p className="tarjeta py-8 text-center text-sm text-tinta-suave">Todo al día: no hay pedidos sin cobrar.</p>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-          {COLUMNAS.map(({ estado, titulo, ayuda, Icono }) => {
-            const lista = pedidos.filter((p) => p.estado === estado);
-            const alerta = estado === "pendiente" && lista.length > 0;
-            return (
-              <div key={estado} className="flex min-w-0 flex-col gap-2 rounded-2xl bg-borde/40 p-2">
-                <div
-                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-white"
-                  style={{ background: ESTADOS[estado].color }}
+        <>
+          <div className="grid grid-cols-4 gap-1.5 md:hidden" role="group" aria-label="Qué pedidos ver">
+            {COLUMNAS.map(({ estado, corto, Icono }) => {
+              const cuantos = listas[estado].length;
+              const activo = estado === enPantalla;
+              return (
+                <button
+                  key={estado}
+                  type="button"
+                  aria-pressed={activo}
+                  disabled={cuantos === 0}
+                  onClick={() => setElegido(estado)}
+                  className={`flex min-w-0 flex-col items-center gap-0.5 rounded-xl border-2 px-1 py-2 text-[11px] font-semibold disabled:opacity-50 ${activo ? "text-white" : "bg-papel text-tinta"}`}
+                  style={{ borderColor: ESTADOS[estado].color, background: activo ? ESTADOS[estado].color : undefined }}
                 >
-                  <span className="flex items-center gap-2 text-sm font-bold">
-                    <Icono className={`size-4 ${alerta ? "animate-timbre" : ""}`} /> {titulo}
+                  <span className="flex items-center gap-1 text-base font-bold leading-none">
+                    <Icono className={`size-4 ${estado === "pendiente" && cuantos > 0 ? "animate-timbre" : ""}`} /> {cuantos}
                   </span>
-                  <span className="grid min-w-6 place-items-center rounded-full bg-white/25 px-1.5 text-xs font-bold">{lista.length}</span>
-                </div>
-                <p className="px-1 text-[11px] text-tinta-suave">{ayuda}</p>
-                {lista.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-borde px-3 py-6 text-center text-xs text-tinta-suave">Sin pedidos</p>
-                ) : (
-                  <ul className="flex flex-col gap-2">
-                    {lista.map((v) => (
-                      <TarjetaPedido key={v.id} venta={v} ahora={ahora} {...acciones} />
-                    ))}
-                  </ul>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  {corto}
+                </button>
+              );
+            })}
+          </div>
+          <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-4">
+            {COLUMNAS.map((c) => (
+              <Columna key={c.estado} columna={c} lista={listas[c.estado]} ahora={ahora} visible={c.estado === enPantalla} acciones={acciones} />
+            ))}
+          </div>
+        </>
       )}
     </section>
   );

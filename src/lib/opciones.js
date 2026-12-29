@@ -1,4 +1,4 @@
-import { precioFinal } from "./formato";
+import { precioFinal } from "./formato.js";
 
 // Opciones de personalización de una comida (columna "opciones" de la base):
 //   variantes: [{ nombre: "Simple", precio: 8500 }, ...]  el precio sale de la variante elegida
@@ -19,7 +19,7 @@ export function opcionesDe(comida) {
   const o = comida?.opciones && typeof comida.opciones === "object" ? comida.opciones : {};
   const variantes = (Array.isArray(o.variantes) ? o.variantes : [])
     .filter((v) => v && esTexto(v.nombre) && Number(v.precio) > 0)
-    .map((v) => ({ nombre: v.nombre, precio: Number(v.precio) }));
+    .map((v) => ({ nombre: v.nombre, precio: Number(v.precio), ...(v.antes ? { antes: Number(v.antes) } : {}) })); // antes: sin la promo
   const quitar = (Array.isArray(o.quitar) ? o.quitar : []).filter(esTexto);
   const agregar = (Array.isArray(o.agregar) ? o.agregar : [])
     .filter((a) => a && esTexto(a.nombre) && Number(a.precio) >= 0)
@@ -107,11 +107,12 @@ export function textoConfig(comida, config) {
   return partes.join(" · ");
 }
 
-// Lo que se manda a crear_pedido
-export function itemParaPedido(comidaId, cantidad, config) {
+// Lo que se manda a crear_pedido. Los combos y 2x1 van con su promo.
+export function itemParaPedido(comida, cantidad, config) {
   const c = normalizarConfig(config);
+  if (comida.grupo) return { ...comida.grupo, cantidad, variante: c.variante, aclaracion: c.aclaracion || null };
   return {
-    comida_id: comidaId,
+    comida_id: comida.id,
     cantidad,
     variante: c.variante,
     quitar: c.quitar,

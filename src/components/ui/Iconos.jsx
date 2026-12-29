@@ -267,10 +267,16 @@ export const IconoVaso = (p) => (
     <path d="M9 12v5M11.5 12v5" />
   </Svg>
 );
-export const IconoRegalo = (p) => (
+// Promos y productos sin cargo: etiqueta de precio
+export const IconoEtiqueta = (p) => (
   <Svg {...p}>
-    <rect x="3" y="8" width="18" height="4" rx="1" />
-    <path d="M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8M12 8v13" />
-    <path d="M12 8S10.5 3.5 8 4.2C6 4.8 6.6 8 12 8zM12 8s1.5-4.5 4-3.8c2 .6 1.4 3.8-4 3.8z" />
+    <path d="M20 12.5 12.5 20a2 2 0 0 1-2.8 0L3 13.3V4a1 1 0 0 1 1-1h9.3L20 9.7a2 2 0 0 1 0 2.8z" />
+    <circle cx="8" cy="8" r="1.5" />
+  </Svg>
+);
+export const IconoCajon = (p) => (
+  <Svg {...p}>
+    <path d="M3 8l9-5 9 5v8l-9 5-9-5V8z" />
+    <path d="M3 8l9 5 9-5M12 13v8" />
   </Svg>
 );

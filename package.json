@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:prueba": "vite --config pruebas/panel/vite.config.mjs",
     "build": "eslint . --max-warnings 0 && vite build",
     "lint": "eslint . --max-warnings 0",
     "preview": "vite preview",

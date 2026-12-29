@@ -11,6 +11,7 @@ import { IconoAlerta, IconoBasura, IconoCaja, IconoCandado, IconoExcel, IconoImp
 import Cargando from "../ui/Cargando";
 import Confirmar from "../ui/Confirmar";
 import Modal from "../ui/Modal";
+import TablaPaginada from "../ui/TablaPaginada";
 import { ESTADOS_ABIERTOS, METODOS_PAGO, RANGOS_MES, TURNOS, calcularRango, sufijoArchivo, textoPeriodo } from "./ventasUtils";
 
 // Billetes y monedas en circulación (pesos argentinos)
@@ -52,8 +53,8 @@ function DesgloseArqueo({ r }) {
         <Fila texto="Por transferencia" valor={r.ventas_transferencia} />
         <Fila texto="A cuenta corriente (fiado)" valor={r.ventas_cuenta_corriente} />
         <Fila texto={`Total vendido · ${cantidad(r.cantidad_ventas, "venta", "ventas")}`} valor={r.total_vendido} fuerte />
-        <Fila texto="Venta noche" valor={r.vendido_noche} claro />
-        <Fila texto="Venta mediodía" valor={r.vendido_mediodia} claro />
+        <Fila texto="Noche" valor={r.vendido_noche} claro />
+        <Fila texto="Mediodía" valor={r.vendido_mediodia} claro />
         {Number(r.vendido_cancha) > 0 && <Fila texto="Cancha" valor={r.vendido_cancha} claro />}
         <Fila texto="Transferencias recibidas (ventas + cuentas)" valor={r.total_transferencias} claro />
       </div>
@@ -84,7 +85,7 @@ function AbrirCaja({ onAbierta }) {
   return (
     <form onSubmit={abrir} className="tarjeta mx-auto max-w-lg space-y-4 p-5">
       <div className="flex items-center gap-3">
-        <span className="grid size-11 place-items-center rounded-xl bg-amber-100 text-amber-900">
+        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-900">
           <IconoCandado className="size-6" />
         </span>
         <div>
@@ -278,22 +279,22 @@ function CajaAbierta({ caja, actualizacion, onCambio }) {
       )}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="tarjeta border-2 border-tinta p-4">
+        <div className="tarjeta col-span-2 border-2 border-tinta p-4 sm:col-span-1">
           <p className="text-xs text-tinta-suave">Efectivo que tiene que haber</p>
           <p className="cifras mt-1 text-2xl font-bold">{formatearPesos(r.efectivo_esperado)}</p>
         </div>
-        <div className="tarjeta p-4">
+        <div className="tarjeta col-span-2 p-4 sm:col-span-1">
           <p className="text-xs text-tinta-suave">Total vendido</p>
-          <p className="cifras mt-1 text-xl font-bold">{formatearPesos(r.total_vendido)}</p>
+          <p className="cifras mt-1 text-lg font-bold sm:text-xl">{formatearPesos(r.total_vendido)}</p>
           <p className="text-xs text-tinta-suave">{cantidad(r.cantidad_ventas, "venta", "ventas")}</p>
         </div>
         <div className="tarjeta p-4">
           <p className="text-xs text-tinta-suave">Transferencias recibidas</p>
-          <p className="cifras mt-1 text-xl font-bold">{formatearPesos(r.total_transferencias)}</p>
+          <p className="cifras mt-1 text-lg font-bold sm:text-xl">{formatearPesos(r.total_transferencias)}</p>
         </div>
         <div className="tarjeta p-4">
           <p className="text-xs text-tinta-suave">Fiado (cuenta corriente)</p>
-          <p className="cifras mt-1 text-xl font-bold">{formatearPesos(r.ventas_cuenta_corriente)}</p>
+          <p className="cifras mt-1 text-lg font-bold sm:text-xl">{formatearPesos(r.ventas_cuenta_corriente)}</p>
         </div>
       </div>
 
@@ -331,7 +332,7 @@ function CajaAbierta({ caja, actualizacion, onCambio }) {
             </button>
           </form>
           <p className="text-xs text-tinta-suave">
-            Los gastos pagados con la plata de la caja los carga el dueño en Gastos y costos (quedan acá solos). Para sacar plata por otro
+            Los gastos pagados con la plata de la caja los carga el dueño en Rentabilidad (quedan acá solos). Para sacar plata por otro
             motivo, usá Retiro.
           </p>
           {datos.movimientos.length === 0 ? (
@@ -462,6 +463,29 @@ function CajaAbierta({ caja, actualizacion, onCambio }) {
   );
 }
 
+const COLUMNAS_ARQUEO = [
+  { titulo: "Arqueo", enTarjeta: "titulo", celda: (c) => <strong>N° {c.numero}</strong> },
+  { titulo: "Apertura", celda: (c) => formatearFechaHora(c.abierta_at), clase: "whitespace-nowrap" },
+  { titulo: "Cierre", celda: (c) => formatearFechaHora(c.cerrada_at), clase: "whitespace-nowrap" },
+  { titulo: "Vendido", derecha: true, celda: (c) => formatearPesos(c.resumen?.total_vendido) },
+  { titulo: "Esperado", derecha: true, celda: (c) => formatearPesos(c.resumen?.efectivo_esperado) },
+  { titulo: "Contado", derecha: true, celda: (c) => formatearPesos(c.efectivo_contado) },
+  {
+    titulo: "Diferencia",
+    derecha: true,
+    enTarjeta: "valor",
+    celda: (c) => {
+      const dif = Number(c.resumen?.diferencia ?? 0);
+      if (Math.abs(dif) < 0.01) return <span className="font-semibold text-emerald-700">Justa</span>;
+      return (
+        <span className={`font-semibold ${dif < 0 ? "text-rojo" : "text-sky-700"}`}>
+          {dif < 0 ? "Faltan" : "Sobran"} {formatearPesos(Math.abs(dif))}
+        </span>
+      );
+    },
+  },
+];
+
 function HistorialArqueos({ vuelta, onCambio }) {
   const { esDueno } = useRol();
   const [rango, setRango] = useState("mes");
@@ -534,55 +558,29 @@ function HistorialArqueos({ vuelta, onCambio }) {
       ) : cerradas.length === 0 ? (
         <p className="tarjeta p-6 text-center text-sm text-tinta-suave">No hay arqueos cerrados en este período.</p>
       ) : (
-        <div className="tarjeta overflow-x-auto">
-          <table className="cifras w-full min-w-[760px] text-left text-sm">
-            <thead className="text-xs text-tinta-suave">
-              <tr className="border-b border-borde">
-                <th className="px-3 py-2.5 font-medium">N°</th>
-                <th className="px-3 py-2.5 font-medium">Apertura</th>
-                <th className="px-3 py-2.5 font-medium">Cierre</th>
-                <th className="px-3 py-2.5 text-right font-medium">Vendido</th>
-                <th className="px-3 py-2.5 text-right font-medium">Esperado</th>
-                <th className="px-3 py-2.5 text-right font-medium">Contado</th>
-                <th className="px-3 py-2.5 text-right font-medium">Diferencia</th>
-                <th className="px-3 py-2.5 text-right font-medium">Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cerradas.map((c) => {
-                const dif = Number(c.resumen?.diferencia ?? 0);
-                return (
-                  <tr key={c.id} className="border-b border-borde/60 last:border-0 hover:bg-borde/30">
-                    <td className="px-3 py-2.5 font-semibold">{c.numero}</td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">{formatearFechaHora(c.abierta_at)}</td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">{formatearFechaHora(c.cerrada_at)}</td>
-                    <td className="px-3 py-2.5 text-right">{formatearPesos(c.resumen?.total_vendido)}</td>
-                    <td className="px-3 py-2.5 text-right">{formatearPesos(c.resumen?.efectivo_esperado)}</td>
-                    <td className="px-3 py-2.5 text-right">{formatearPesos(c.efectivo_contado)}</td>
-                    <td className={`px-3 py-2.5 text-right font-semibold ${Math.abs(dif) < 0.01 ? "text-emerald-700" : dif < 0 ? "text-rojo" : "text-sky-700"}`}>
-                      {Math.abs(dif) < 0.01 ? "Justa" : `${dif < 0 ? "−" : "+"} ${formatearPesos(Math.abs(dif))}`}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <div className="flex justify-end gap-1">
-                        <button type="button" className="boton-secundario px-2.5 py-1.5" onClick={() => setVerId(c.id)} aria-label={`Ver arqueo ${c.numero}`} title="Ver">
-                          <IconoOjo className="size-4" />
-                        </button>
-                        <button type="button" className="boton-secundario px-2.5 py-1.5" onClick={() => imprimirArqueo(c)} aria-label={`Imprimir arqueo ${c.numero}`} title="Imprimir">
-                          <IconoImpresora className="size-4" />
-                        </button>
-                        {esDueno && (
-                          <button type="button" className="boton-secundario px-2.5 py-1.5 hover:text-rojo" onClick={() => setABorrar(c)} aria-label={`Borrar arqueo ${c.numero}`} title="Borrar">
-                            <IconoBasura className="size-4" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <TablaPaginada
+          columnas={COLUMNAS_ARQUEO}
+          filas={cerradas}
+          porPagina={10}
+          reinicio={rango}
+          nombre="arqueos"
+          desde="lg"
+          acciones={(c) => (
+            <>
+              <button type="button" className="boton-secundario px-2.5 py-2" onClick={() => setVerId(c.id)} aria-label={`Ver arqueo ${c.numero}`} title="Ver">
+                <IconoOjo className="size-4" /> <span className="lg:hidden">Ver</span>
+              </button>
+              <button type="button" className="boton-secundario px-2.5 py-2" onClick={() => imprimirArqueo(c)} aria-label={`Imprimir arqueo ${c.numero}`} title="Imprimir">
+                <IconoImpresora className="size-4" />
+              </button>
+              {esDueno && (
+                <button type="button" className="boton-secundario px-2.5 py-2 hover:text-rojo" onClick={() => setABorrar(c)} aria-label={`Borrar arqueo ${c.numero}`} title="Borrar">
+                  <IconoBasura className="size-4" />
+                </button>
+              )}
+            </>
+          )}
+        />
       )}
 
       <Modal abierto={Boolean(ver)} onCerrar={() => setVerId(null)} titulo={ver ? `Arqueo N° ${ver.numero} · cerrado` : ""} ancho="max-w-3xl">

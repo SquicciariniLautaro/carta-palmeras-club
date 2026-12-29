@@ -60,7 +60,7 @@ export default function CobrarTurno({ turno, onCerrar, onCobrado }) {
                   <strong>{i.cantidad}x</strong> {i.nombre}
                   {i.detalle && <span className="text-tinta-suave"> · {i.detalle}</span>}
                 </span>
-                <span className="cifras shrink-0">{i.regalo ? "Regalo" : formatearPesos(i.subtotal)}</span>
+                <span className="cifras shrink-0">{i.regalo ? "Sin cargo" : formatearPesos(i.subtotal)}</span>
               </li>
             ))}
           </ul>

@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { supabase, mensajeDeError } from "../../lib/supabase";
-import { cantidad, claveDia, fechaInput, formatearPesos, formatearPorcentaje } from "../../lib/formato";
+import { supabase, mensajeDeError, traerTodo } from "../../lib/supabase";
+import { cantidad, fechaInput, formatearPesos, formatearPorcentaje, jornadaDe } from "../../lib/formato";
 import { descargarExcel } from "../../lib/excel";
-import { hojaArqueos, hojaCobros, hojaCuentas, hojaGastos, hojaPerdones, hojaProductos, hojaRegalos, hojaVendidoCategorias, hojaVendidoProductos, hojaVentas } from "../../lib/reportes";
-import { IconoAlerta, IconoExcel, IconoRegalo } from "../ui/Iconos";
+import { hojaArqueos, hojaCobros, hojaCuentas, hojaGastos, hojaPerdones, hojaProductos, hojaSinCargo, hojaVendidoCategorias, hojaVendidoProductos, hojaVentas } from "../../lib/reportes";
+import { usePeriodo } from "../../hooks/usePeriodo";
+import { IconoAlerta, IconoExcel } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
-import { RANGOS_MES, calcularRango, hoyInput, sufijoArchivo, textoPeriodo } from "./ventasUtils";
+import SelectorFechas from "../ui/SelectorFechas";
+import TablaPaginada from "../ui/TablaPaginada";
+import { RANGOS_TODOS, hoyInput, sufijoArchivo, textoPeriodo } from "./ventasUtils";
 import { resumenPorProducto } from "./productosUtils";
 
 // Colores de las series (validados para daltonismo sobre el fondo del panel)
@@ -21,56 +24,55 @@ const formatoCorto = new Intl.NumberFormat("es-AR", { style: "currency", currenc
 async function obtenerFinanzas({ desde, hasta }) {
   const desdeIso = desde.toISOString();
   const hastaIso = hasta.toISOString();
+  // Cada consulta en un orden fijo, para poder traerla de a tandas
   const [ventas, pagos, gastos, pendientes, clientes, cajas, regalos, perdones] = await Promise.all([
-    supabase
-      .from("ventas")
-      .select("*, venta_items(*), pagos(metodo, monto)")
-      .eq("estado", "cerrado")
-      .gte("created_at", desdeIso)
-      .lt("created_at", hastaIso)
-      .order("created_at")
-      .limit(10000),
-    supabase
-      .from("pagos")
-      .select("*, ventas(numero, turno), clientes(nombre), cajas(numero)")
-      .gte("created_at", desdeIso)
-      .lt("created_at", hastaIso)
-      .order("created_at")
-      .limit(20000),
-    supabase.from("gastos").select("*").gte("fecha", fechaInput(desde)).lt("fecha", fechaInput(hasta)).order("fecha").limit(10000),
-    supabase.from("gastos").select("monto, vencimiento").eq("estado", "pendiente"),
-    supabase.from("clientes_saldos").select("*").order("nombre"),
-    supabase.from("cajas").select("*").eq("estado", "cerrada").gte("abierta_at", desdeIso).lt("abierta_at", hastaIso).order("abierta_at"),
-    // Regalos (cortesías) del período, cobrada o no la cuenta
-    supabase
-      .from("venta_items")
-      .select("id, nombre, detalle, cantidad, precio_lista, ventas!inner(numero, created_at, turno, cliente_nombre)")
-      .eq("regalo", true)
-      .gte("ventas.created_at", desdeIso)
-      .lt("ventas.created_at", hastaIso)
-      .limit(20000),
+    traerTodo(() =>
+      supabase
+        .from("ventas")
+        .select("*, venta_items(*), pagos(metodo, monto)")
+        .eq("estado", "cerrado")
+        .gte("created_at", desdeIso)
+        .lt("created_at", hastaIso)
+        .order("created_at")
+        .order("id")
+    ),
+    traerTodo(() =>
+      supabase
+        .from("pagos")
+        .select("*, ventas(numero, turno), clientes(nombre), cajas(numero)")
+        .gte("created_at", desdeIso)
+        .lt("created_at", hastaIso)
+        .order("created_at")
+        .order("id")
+    ),
+    traerTodo(() => supabase.from("gastos").select("*").gte("fecha", fechaInput(desde)).lt("fecha", fechaInput(hasta)).order("fecha").order("id")),
+    traerTodo(() => supabase.from("gastos").select("id, monto, vencimiento").eq("estado", "pendiente").order("id")),
+    traerTodo(() => supabase.from("clientes_saldos").select("*").order("nombre").order("id")),
+    traerTodo(() => supabase.from("cajas").select("*").eq("estado", "cerrada").gte("abierta_at", desdeIso).lt("abierta_at", hastaIso).order("abierta_at")),
+    // Productos sin cargo del período, cobrada o no la cuenta
+    traerTodo(() =>
+      supabase
+        .from("venta_items")
+        .select("id, nombre, detalle, cantidad, precio_lista, ventas!inner(numero, created_at, turno, cliente_nombre)")
+        .eq("regalo", true)
+        .gte("ventas.created_at", desdeIso)
+        .lt("ventas.created_at", hastaIso)
+        .order("id")
+    ),
     // Deudas de cuentas corrientes que perdonó el dueño
-    supabase
-      .from("cuenta_perdones")
-      .select("*, clientes(nombre)")
-      .gte("created_at", desdeIso)
-      .lt("created_at", hastaIso)
-      .order("created_at")
-      .limit(10000),
+    traerTodo(() =>
+      supabase.from("cuenta_perdones").select("*, clientes(nombre)").gte("created_at", desdeIso).lt("created_at", hastaIso).order("created_at").order("id")
+    ),
   ]);
-  const error = [ventas, pagos, gastos, pendientes, clientes, cajas].find((r) => r.error)?.error;
-  if (error) throw error;
   return {
-    ventas: ventas.data,
-    pagos: pagos.data,
-    gastos: gastos.data,
-    pendientes: pendientes.data,
-    clientes: clientes.data,
-    cajas: cajas.data,
-    // Si todavía no se corrió el SQL nuevo, los regalos no están: no frenamos el resto
-    regalos: regalos.error ? [] : [...regalos.data].sort((a, b) => a.ventas.created_at.localeCompare(b.ventas.created_at)),
-    // Igual: sin el SQL del 17/12 no hay perdones
-    perdones: perdones.error ? [] : perdones.data,
+    ventas,
+    pagos,
+    gastos,
+    pendientes,
+    clientes,
+    cajas,
+    regalos: [...regalos].sort((a, b) => a.ventas.created_at.localeCompare(b.ventas.created_at)),
+    perdones,
   };
 }
 
@@ -137,22 +139,21 @@ function calcular(d) {
 // Ingresos cobrados y gastos por día (o por mes si el período es largo)
 function serie(d, periodo) {
   const porMes = periodo.hasta - periodo.desde > 62 * 864e5;
-  const clave = (fecha) => (porMes ? claveDia(fecha).slice(0, 7) : claveDia(fecha));
+  const clave = (dia) => (porMes ? dia.slice(0, 7) : dia); // dia: "2026-12-28"
   const mapa = new Map();
   const cursor = new Date(periodo.desde);
   while (cursor < periodo.hasta) {
-    const k = clave(cursor);
+    const k = clave(jornadaDe(cursor));
     if (!mapa.has(k)) mapa.set(k, { clave: k, fecha: new Date(cursor), ingresos: 0, gastos: 0 });
     cursor.setDate(cursor.getDate() + 1);
   }
   for (const p of d.pagos) {
     if (p.metodo === "cuenta_corriente") continue;
-    const fila = mapa.get(clave(p.created_at));
+    const fila = mapa.get(clave(jornadaDe(p.created_at)));
     if (fila) fila.ingresos += Number(p.monto);
   }
   for (const g of d.gastos) {
-    const [a, m, dia] = g.fecha.split("-").map(Number);
-    const fila = mapa.get(clave(new Date(a, m - 1, dia)));
+    const fila = mapa.get(clave(g.fecha));
     if (fila) fila.gastos += Number(g.monto);
   }
   const etiqueta = (f) =>
@@ -191,6 +192,18 @@ function Tarjeta({ titulo, valor, detalle, tono = "", grande = false }) {
   );
 }
 
+const columnasDias = (porMes) => [
+  { titulo: porMes ? "Mes" : "Día", enTarjeta: "titulo", celda: (f) => f.etiqueta },
+  { titulo: "Cobrado", derecha: true, celda: (f) => formatearPesos(f.ingresos) },
+  { titulo: "Gastos", derecha: true, celda: (f) => formatearPesos(f.gastos) },
+  {
+    titulo: "Resultado",
+    derecha: true,
+    enTarjeta: "valor",
+    celda: (f) => <span className={`font-semibold ${f.ingresos - f.gastos < 0 ? "text-rojo" : ""}`}>{formatearPesos(f.ingresos - f.gastos)}</span>,
+  },
+];
+
 function hojaResumen(r, periodo) {
   return {
     tipo: "resumen",
@@ -200,9 +213,9 @@ function hojaResumen(r, periodo) {
     filas: [
       { seccion: "Resultado (devengado)" },
       { concepto: "Ventas cobradas del período", valor: r.ventas, detalle: `${cantidad(r.cantidadVentas, "venta cerrada", "ventas cerradas")} (incluye lo vendido a cuenta corriente)` },
-      { concepto: "   Venta noche", valor: r.ventasNoche },
-      { concepto: "   Venta mediodía", valor: r.ventasMediodia },
-      { concepto: "   Cancha (alquileres)", valor: r.ventasCancha },
+      { concepto: "   Noche", valor: r.ventasNoche },
+      { concepto: "   Mediodía", valor: r.ventasMediodia },
+      { concepto: "   Cancha", valor: r.ventasCancha },
       { concepto: "Gastos del período", valor: r.gastos, detalle: "Pagados y pendientes, por fecha del gasto" },
       { concepto: "   Costos fijos", valor: r.gastosFijos },
       { concepto: "   Costos variables", valor: r.gastosVariables },
@@ -210,7 +223,7 @@ function hojaResumen(r, periodo) {
       { concepto: "GANANCIA DEL PERÍODO", valor: r.ganancia, destacado: true, detalle: "Ventas − gastos − deudas perdonadas" },
       { concepto: "Margen sobre ventas", valor: r.margen ?? 0, tipo: "porcentaje" },
       {
-        concepto: "Regalos y cortesías (a precio de carta)",
+        concepto: "Productos sin cargo (a precio de carta)",
         valor: r.regalado,
         detalle: `${cantidad(r.unidadesRegaladas, "unidad", "unidades")} sin cobrar. Informativo: la mercadería ya está en los gastos`,
       },
@@ -231,14 +244,12 @@ function hojaResumen(r, periodo) {
 
 // Finanzas: cuánto se vende, cuánto se gana y cuánto se puede gastar
 export default function Finanzas({ comidas = [], categorias = [] }) {
-  const [rango, setRango] = useState("mes");
-  const [desdeTexto, setDesdeTexto] = useState(() => fechaInput(new Date(new Date().getFullYear(), new Date().getMonth(), 1)));
-  const [hastaTexto, setHastaTexto] = useState(hoyInput);
+  const fechas = usePeriodo("mes");
+  const { periodo } = fechas;
   const [resultado, setResultado] = useState({ clave: null, datos: null, error: null });
   const [verTabla, setVerTabla] = useState(false);
   const [exportando, setExportando] = useState(false);
 
-  const periodo = useMemo(() => calcularRango(rango, desdeTexto, hastaTexto), [rango, desdeTexto, hastaTexto]);
   const clave = periodo ? `${periodo.desde.getTime()}-${periodo.hasta.getTime()}` : null;
 
   useEffect(() => {
@@ -267,7 +278,7 @@ export default function Finanzas({ comidas = [], categorias = [] }) {
         hojaProductos(datos.ventas, sub),
         hojaVendidoProductos(resumenPorProducto(datos.ventas, comidas, categorias), sub),
         hojaVendidoCategorias(resumenPorProducto(datos.ventas, comidas, categorias), sub),
-        hojaRegalos(datos.regalos, sub),
+        hojaSinCargo(datos.regalos, sub),
         hojaCobros(datos.pagos, sub),
         hojaGastos(datos.gastos, sub),
         hojaPerdones(datos.perdones, sub),
@@ -295,34 +306,7 @@ export default function Finanzas({ comidas = [], categorias = [] }) {
         </button>
       </div>
 
-      <div className="tarjeta flex flex-wrap items-end gap-3 p-3">
-        <div className="sin-scrollbar flex gap-1 overflow-x-auto" role="group" aria-label="Período">
-          {RANGOS_MES.map((x) => (
-            <button
-              key={x.id}
-              type="button"
-              aria-pressed={rango === x.id}
-              onClick={() => setRango(x.id)}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-medium ${rango === x.id ? "bg-tinta text-fondo" : "bg-fondo text-tinta-suave hover:text-tinta"}`}
-            >
-              {x.nombre}
-            </button>
-          ))}
-        </div>
-        {rango === "personalizado" && (
-          <div className="flex gap-2">
-            <label>
-              <span className="etiqueta">Desde</span>
-              <input type="date" className="campo py-1.5" value={desdeTexto} max={hastaTexto} onChange={(e) => setDesdeTexto(e.target.value)} />
-            </label>
-            <label>
-              <span className="etiqueta">Hasta</span>
-              <input type="date" className="campo py-1.5" value={hastaTexto} min={desdeTexto} onChange={(e) => setHastaTexto(e.target.value)} />
-            </label>
-          </div>
-        )}
-        {periodo && <p className="ml-auto text-xs text-tinta-suave">{textoPeriodo(periodo)}</p>}
-      </div>
+      <SelectorFechas valor={fechas} rangos={RANGOS_TODOS} />
 
       {!periodo ? (
         <p className="tarjeta p-6 text-center text-sm text-tinta-suave">Elegí un rango de fechas válido.</p>
@@ -418,28 +402,7 @@ export default function Finanzas({ comidas = [], categorias = [] }) {
               </button>
             </div>
             {verTabla ? (
-              <div className="max-h-80 overflow-auto">
-                <table className="cifras w-full text-left text-sm">
-                  <thead className="sticky top-0 bg-papel text-xs text-tinta-suave">
-                    <tr className="border-b border-borde">
-                      <th className="py-2 font-medium">{grafico.porMes ? "Mes" : "Día"}</th>
-                      <th className="py-2 text-right font-medium">Cobrado</th>
-                      <th className="py-2 text-right font-medium">Gastos</th>
-                      <th className="py-2 text-right font-medium">Resultado</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {grafico.filas.map((f) => (
-                      <tr key={f.clave} className="border-b border-borde/60">
-                        <td className="py-1.5">{f.etiqueta}</td>
-                        <td className="py-1.5 text-right">{formatearPesos(f.ingresos)}</td>
-                        <td className="py-1.5 text-right">{formatearPesos(f.gastos)}</td>
-                        <td className={`py-1.5 text-right font-semibold ${f.ingresos - f.gastos < 0 ? "text-rojo" : ""}`}>{formatearPesos(f.ingresos - f.gastos)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <TablaPaginada columnas={columnasDias(grafico.porMes)} filas={grafico.filas} porPagina={10} reinicio={clave} nombre={grafico.porMes ? "meses" : "días"} clave={(f) => f.clave} />
             ) : grafico.filas.some((f) => f.ingresos || f.gastos) ? (
               <div className="h-72">
                 <ResponsiveContainer width="100%" height="100%">
@@ -461,12 +424,10 @@ export default function Finanzas({ comidas = [], categorias = [] }) {
           <div className="tarjeta p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="flex items-center gap-2 text-sm font-semibold">
-                  <IconoRegalo className="size-4 text-regalo" /> Regalos y cortesías
-                </h2>
-                <p className="cifras mt-1 text-2xl font-bold text-regalo">{formatearPesos(r.regalado)}</p>
+                <h2 className="text-sm font-semibold">Productos sin cargo</h2>
+                <p className="cifras mt-1 text-2xl font-bold text-sincargo">{formatearPesos(r.regalado)}</p>
                 <p className="text-xs text-tinta-suave">
-                  {cantidad(r.unidadesRegaladas, "unidad regalada", "unidades regaladas")} en el período, a precio de carta (lo que se dejó de cobrar)
+                  {cantidad(r.unidadesRegaladas, "unidad", "unidades")} a precio de carta: lo que se dejó de cobrar
                   {r.ventas > 0 && r.regalado > 0 && ` · ${formatearPorcentaje(r.regalado / r.ventas)} de lo vendido`}
                 </p>
               </div>
@@ -483,10 +444,7 @@ export default function Finanzas({ comidas = [], categorias = [] }) {
                 </ul>
               )}
             </div>
-            <p className="mt-2 text-xs text-tinta-suave">
-              Se anotan desde Cuentas abiertas o Cancha (botón Regalo) y descuentan el stock. No se restan otra vez de la ganancia: lo que costó la
-              mercadería ya está en Gastos. El detalle está en el Excel, hoja Regalos.
-            </p>
+            <p className="mt-2 text-xs text-tinta-suave">Descuentan el stock y no se restan otra vez de la ganancia: lo que costó la mercadería ya está en los gastos. El detalle va en el Excel.</p>
           </div>
 
           <div className="grid gap-3 lg:grid-cols-2">
@@ -516,7 +474,7 @@ export default function Finanzas({ comidas = [], categorias = [] }) {
             <div className="tarjeta space-y-2 p-4 text-sm">
               <h2 className="text-sm font-semibold">Cómo leer estos números</h2>
               <p>
-                <strong>Ganancia:</strong> lo que vendiste menos lo que gastaste en el período. Incluye lo vendido a cuenta corriente y las facturas que todavía no pagaste. Si perdonaste deudas de cuentas corrientes, también se restan.
+                <strong>Ganancia:</strong> lo que vendiste menos lo que gastaste en el período. Incluye lo vendido a cuenta corriente y las facturas que todavía no pagaste. Si perdonaste deudas de cuentas corrientes, también se restan. Acá una compra grande baja la ganancia aunque la mercadería siga en la heladera: la que tiene en cuenta el stock es la de Rentabilidad.
               </p>
               <p>
                 <strong>Dinero que quedó:</strong> la plata que realmente entró (efectivo y transferencias, incluidos los pagos de cuentas corrientes) menos los gastos que ya pagaste.

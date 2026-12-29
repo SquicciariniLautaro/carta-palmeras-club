@@ -5,7 +5,8 @@ import { formatearPrecio } from "../../lib/formato";
 import { IconoBasura, IconoMas } from "../ui/Iconos";
 import Modal from "../ui/Modal";
 import ControlCantidad from "../catalogo/ControlCantidad";
-import { entradasDeComidas } from "./ventasUtils";
+import { usePromos } from "../../hooks/usePromos";
+import { entradasDeComidas, itemParaBase } from "./ventasUtils";
 
 // Contenido del editor: se monta de nuevo con cada pedido, así arranca con sus datos
 function Editor({ venta, comidas, onCerrar, onGuardada }) {
@@ -23,6 +24,8 @@ function Editor({ venta, comidas, onCerrar, onGuardada }) {
       cantidad: i.cantidad,
       comida_id: i.comida_id,
       regalo: i.regalo,
+      promo: i.promo_nombre,
+      grupo: i.promo_grupo, // combo o 2x1: se saca entero
     }))
   );
   // Líneas nuevas: toman el precio actual de la comida
@@ -32,7 +35,8 @@ function Editor({ venta, comidas, onCerrar, onGuardada }) {
   const [nota, setNota] = useState(venta.nota ?? "");
   const [guardando, setGuardando] = useState(false);
 
-  const entradas = useMemo(() => entradasDeComidas(comidas), [comidas]);
+  const promos = usePromos();
+  const entradas = useMemo(() => entradasDeComidas(comidas, promos), [comidas, promos]);
   const entradaPorValor = useMemo(() => new Map(entradas.map((e) => [e.valor, e])), [entradas]);
 
   const total =
@@ -68,10 +72,7 @@ function Editor({ venta, comidas, onCerrar, onGuardada }) {
     const { data, error } = await supabase.rpc("editar_venta", {
       venta_id: venta.id,
       items: lineas.map((l) => ({ id: l.id, cantidad: l.cantidad })),
-      nuevos: nuevas.map((n) => {
-        const entrada = entradaPorValor.get(n.valor);
-        return { comida_id: entrada.comida.id, cantidad: n.cantidad, variante: entrada.variante };
-      }),
+      nuevos: nuevas.map((n) => itemParaBase(entradaPorValor.get(n.valor), n.cantidad)),
       cliente_nombre: cliente.trim() || null,
       nota: nota.trim() || null,
     });
@@ -93,25 +94,31 @@ function Editor({ venta, comidas, onCerrar, onGuardada }) {
               {l.nombre}
               {l.detalle && <span className="block text-xs text-tinta-suave">{l.detalle}</span>}
               <span className="block text-xs text-tinta-suave">
-                {l.regalo ? "Regalo · no se cobra" : fija(l) ? `${formatearPrecio(l.precio)} · se cambia desde el turno` : `${formatearPrecio(l.precio)} c/u`}
+                {l.promo && `${l.promo} · `}
+                {l.regalo ? "sin cargo" : fija(l) ? `${formatearPrecio(l.precio)} · se cambia desde el turno` : `${formatearPrecio(l.precio)} c/u`}
               </span>
             </span>
             {!fija(l) && (
               <span className="flex items-center gap-2">
-                <span className="w-28">
-                  <ControlCantidad
-                    cantidad={l.cantidad}
-                    onSumar={() => cambiarLinea(l.id, 1)}
-                    onRestar={() => cambiarLinea(l.id, -1)}
-                    nombre={l.nombre}
-                    chico
-                  />
-                </span>
+                {l.grupo ? (
+                  <span className="cifras text-xs text-tinta-suave">{l.cantidad} u.</span>
+                ) : (
+                  <span className="w-28">
+                    <ControlCantidad
+                      cantidad={l.cantidad}
+                      onSumar={() => cambiarLinea(l.id, 1)}
+                      onRestar={() => cambiarLinea(l.id, -1)}
+                      nombre={l.nombre}
+                      chico
+                    />
+                  </span>
+                )}
                 <button
                   type="button"
                   className="rounded p-1.5 text-tinta-suave hover:bg-borde hover:text-rojo"
-                  onClick={() => setLineas((prev) => prev.filter((x) => x.id !== l.id))}
-                  aria-label={`Sacar ${l.nombre} del pedido`}
+                  onClick={() => setLineas((prev) => prev.filter((x) => (l.grupo ? x.grupo !== l.grupo : x.id !== l.id)))}
+                  aria-label={l.grupo ? `Sacar toda la promo ${l.promo} del pedido` : `Sacar ${l.nombre} del pedido`}
+                  title={l.grupo ? "Saca la promo completa" : undefined}
                 >
                   <IconoBasura className="size-4" />
                 </button>
@@ -162,7 +169,7 @@ function Editor({ venta, comidas, onCerrar, onGuardada }) {
           {entradas.map((e) => (
             <option key={e.valor} value={e.valor}>
               {e.nombre} · {formatearPrecio(e.precio)}
-              {e.comida.activo ? "" : " (inactiva)"}
+              {e.comida && !e.comida.activo ? " (inactiva)" : ""}
             </option>
           ))}
         </select>

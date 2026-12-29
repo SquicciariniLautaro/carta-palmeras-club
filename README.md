@@ -2,7 +2,7 @@
 
 > **¿Primera vez?** Seguí la [guía paso a paso para conectar Supabase](GUIA-SUPABASE.md).
 
-Catálogo público donde los clientes arman su pedido y lo mandan por WhatsApp, más un panel privado (`/admin`) para administrar el negocio: venta noche (la carta) y venta mediodía (uso interno), cobros en efectivo, transferencia o cuenta corriente, caja con arqueos, cuentas corrientes de clientes, gastos y costos, finanzas, tickets para la ticketera y reportes en Excel para el contador.
+Catálogo público donde los clientes arman su pedido y lo mandan por WhatsApp, más un panel privado (`/admin`) para administrar el negocio: caja, ventas del día (mediodía, noche y cancha juntas), promos, rentabilidad semanal con stock y costo de cada plato, cobros en efectivo, transferencia o cuenta corriente, caja con arqueos, cuentas corrientes de clientes, gastos y costos, finanzas, tickets para la ticketera y reportes en Excel para el contador.
 
 **Stack:** React 19 + Vite · Tailwind CSS v4 · React Router · Supabase (Postgres, Auth, RLS) · Cloudinary (fotos en WebP) · Recharts · ExcelJS · react-hot-toast · Vercel.
 
@@ -14,7 +14,8 @@ Casi no hay backend propio: el navegador habla directo con Supabase usando la cl
 supabase/schema.sql        tablas, funciones RPC, RLS, bucket y políticas de Storage (base nueva)
 supabase/actualizacion-*   cambios para correr en una base que ya está andando (ver GUIA-SUPABASE.md)
 api/cloudinary.js          función de Vercel: firma subidas y borra fotos en Cloudinary
-pruebas/calculos.mjs       npm run probar: las cuentas de la rentabilidad
+pruebas/calculos.mjs       npm run probar: las cuentas de rentabilidad, precios y promos
+pruebas/panel/             npm run dev:prueba: todo el sitio sobre una base de mentira con datos inventados
 pruebas/base/              npm run probar-base: el SQL en un Postgres de mentira (PGlite)
 vercel.json                reescritura SPA, cabeceras de seguridad y caché
 src/
@@ -24,20 +25,20 @@ src/
   config.js                nombre, WhatsApp, Instagram y límites
   lib/                     supabase.js, formato.js, whatsapp.js, imagenes.js, opciones.js, opcionesForm.js,
                            impresion.js (ticketera), excel.js y reportes.js (planillas), mensajesCliente.js,
-                           rentabilidad.js (cuentas de costos y ganancia, sin base ni pantalla)
-  hooks/                   useSesion.js, useRol.js, useCarrito.js, usePedidosEnVivo.js, useCaja.js, usePeriodo.js
+                           rentabilidad.js (cuentas de costos y ganancia, sin base ni pantalla), promos.js, reporteSemana.js
+  hooks/                   useSesion.js, useRol.js, useCarrito.js, usePedidosEnVivo.js, useCaja.js, usePeriodo.js,
+                           usePromos.js, usePaginas.js (listas en páginas), useLineasVenta.js, useAccionesVenta.jsx
   pages/                   Catalogo.jsx, Admin.jsx
   components/catalogo/     Navbar, Filtros, TarjetaProducto, DetalleProducto, Carrito,
                            CarritoProvider, ControlCantidad, Precio, BotonFlotante, Footer, Preloader
-  components/admin/        Login, Panel, Turno (venta noche / mediodía), Cancha, Stock, Actividad, VentasTurno, TableroPedidos,
-                           DetalleVenta, EditarVenta, VentaLocal, CobrarVenta, FormPagos, AvisoCliente,
-                           MenuDia, ListaComidas, FormComida, OpcionesComida, SubirImagen, Categorias,
-                           Horarios, Caja, CuentasCorrientes, Gastos, Finanzas, ConfigImpresora,
-                           Rentabilidad (RentabilidadResumen, CostoPlatos, Insumos, CostosFijos, ControlStock), SelectorPeriodo,
-                           CajaProvider, EstadoPedido, GraficoVentas, ventasUtils, pagosUtils,
-                           CuentasAbiertas, SumarACuenta, CobrarTurno, canchaUtils,
-                           VendidoPorProducto, productosUtils
-  components/ui/           Logo, Modal, Confirmar, Cargando, Iconos
+  components/admin/        Login, Panel (arma las pestañas) y una pantalla por pestaña:
+                           Caja · Ventas (PedidosYVentas, Cancha, Carta, Promos) · CuentasAbiertas ·
+                           CuentasCorrientes · Finanzas · Actividad ·
+                           Rentabilidad (RentabilidadResumen, RentabilidadCaja, RentabilidadStock, ContarStock,
+                           ComprasSemana, PreciosPlatos, FormCostoPlato, Insumos, GastosYPersonal, Gastos,
+                           CostosFijos, VendidoPorProducto, HistorialVentas)
+  components/ui/           Logo, Modal, Confirmar, Cargando, Iconos, Pestanas, Segmentos, Dato, SelectorFechas,
+                           Paginas y TablaPaginada (tabla en la compu, tarjetas en el celular)
 ```
 
 ## Requisitos
@@ -83,11 +84,14 @@ CLOUDINARY_API_SECRET=xxxxxxxx
 ```bash
 npm install
 npm run dev       # http://localhost:5173  (panel en /admin)
+npm run dev:prueba   # lo mismo sobre una base de mentira: no toca Supabase ni pide contraseña
 npm run build     # corre ESLint (0 advertencias) y genera dist/
-npm run probar    # prueba las cuentas de la rentabilidad
+npm run probar    # prueba las cuentas de rentabilidad, precios y promos
 npm run probar-base  # prueba el SQL en un Postgres de mentira (PGlite): instalación, actualizaciones y reglas del negocio
 npm run preview   # sirve dist/ para probar el build
 ```
+
+**Modo prueba** (`npm run dev:prueba`): corre `supabase/schema.sql` en un Postgres en memoria, carga tres semanas inventadas y entra solo según la dirección: `http://localhost:5199/admin?como=dueno`, `http://localhost:5199/admin?como=empleado` o la carta en `http://localhost:5199/`. No imprime: muestra en pantalla lo que saldría por la ticketera. Al cortar el comando se borra todo. Usalo siempre que haya que probar ventas: en la base real no se cargan ventas de prueba.
 
 ## 4. Publicar en Vercel
 
@@ -99,11 +103,15 @@ npm run preview   # sirve dist/ para probar el build
 
 ## Cómo funciona
 
-**Dos ventas separadas:** el panel tiene **Venta noche** (la carta online: pedidos por WhatsApp y ventas en caja de la noche) y **Venta mediodía** (menú del mediodía, solo de uso interno: no aparece en la carta y sus platos no llevan foto). Cada una tiene sus ventas, comidas, categorías y horarios; el mediodía suma el **Menú del día**, un cronograma semanal de qué platos salen cada día. Las categorías, comidas, ventas y horarios tienen la columna `turno` (`noche` / `mediodia`).
+**La jornada va de 6 a 6:** lo que se vende a la 1 de la mañana cuenta para la noche anterior, en todo el panel (`_jornada` / `_inicio_jornada` en la base, `jornadaDe` en `lib/formato.js`). La semana va de lunes 6 h a lunes 6 h.
+
+**Ventas:** noche, mediodía y cancha se ven juntas. Pestañas: *Pedidos y ventas* (tablero, nueva venta, lo del día y lo más vendido), *Cancha*, *Comidas de la carta* (carta online y platos del mediodía, menú del día, categorías y horarios) y *Promos*. Categorías, comidas, ventas y horarios siguen teniendo la columna `turno` (`noche` / `mediodia`): el mediodía es de uso interno y no sale en la carta. En una venta el turno se pone solo por la hora y se puede cambiar.
+
+**Promos:** `promos` + `promo_items`, con fecha de inicio y fin, días de la semana y `en_carta`. Tipos: `precio` y `porcentaje` (se aplican solos al vender el producto, la que más conviene), `combo` (varios productos a un precio, que se reparte entre ellos según lo que valen) y `nxm` (2x1, 3x2). El precio lo pone siempre la base (`_agregar_items`, `_agregar_promo`); descuentan el stock de cada producto. La carta solo puede leer las vigentes con `en_carta` y las muestra en la sección Promos.
 
 **Pedido web:** el cliente arma el carrito, pone su nombre, su **WhatsApp** (obligatorio, para poder confirmarle el pedido) y la entrega, y toca "Enviar pedido por WhatsApp". `crear_pedido` toma los precios de la base, valida límites (máx. 30 productos distintos, 50 unidades por producto, 100 por pedido, 20 pedidos web por minuto) y guarda la venta como **nueva**. Solo acepta comidas activas de la noche.
 
-**Tablero de pedidos:** una columna por estado (`pendiente → en_preparacion → enviado → entregado`), cada pedido avanza con un solo botón y cada estado tiene su animación (los nuevos laten, en preparación muestra una barra en movimiento, en camino una moto que va y viene, entregado hace brillar el botón de cobrar). Los pedidos demorados se marcan en rojo y una franja arriba del panel avisa los pedidos nuevos sin confirmar. Al **confirmar** un pedido web se imprime la comanda (si está configurado) y se abre el mensaje para el cliente. Los pedidos **cancelados se eliminan** (un trigger también borra cualquier venta que pase a `cancelado`).
+**Tablero de pedidos:** una columna por estado (`pendiente → en_preparacion → enviado → entregado`), cada pedido avanza con un solo botón. En cada columna se ve entero el que más espera y los demás quedan apilados abajo, de a 4 por página: al tocar uno se abre arriba y su flecha lo avanza sin abrirlo (en el celular se ve un estado por vez). Cada estado tiene su animación (los nuevos laten, en preparación muestra una barra en movimiento, en camino una moto que va y viene, entregado hace brillar el botón de cobrar). Los pedidos demorados se marcan en rojo y una franja arriba del panel avisa los pedidos nuevos sin confirmar. Al **confirmar** un pedido web se imprime la comanda (si está configurado) y se abre el mensaje para el cliente. Los pedidos **cancelados se eliminan** (un trigger también borra cualquier venta que pase a `cancelado`).
 
 **Respuestas al cliente:** desde cada pedido web se abre WhatsApp en el chat del cliente con el mensaje escrito: *pedido recibido*, *pedido confirmado* (con tiempo estimado) o *en camino / listo para retirar*. Se puede editar antes de enviarlo.
 
@@ -111,21 +119,28 @@ npm run preview   # sirve dist/ para probar el build
 
 **Cuentas abiertas (pagan al final):** sección propia, aparte del tablero de pedidos (delivery / carta). `registrar_venta_local` sin pagos crea una cuenta (`ventas.es_cuenta`, estado `entregado`) que no aparece en el tablero; `sumar_a_cuenta` le va sumando productos (`_sumar_items` junta las líneas iguales sin mover dos veces el stock) y se cobra con `cobrar_venta`. El panel también muestra los turnos de cancha sin cobrar de los últimos 7 días. Las ventas del local tienen límites más amplios que el carrito web (100 líneas, 500 unidades, 200 por producto).
 
-**Regalos:** cualquier ítem puede ir con `"regalo": true` (solo desde el panel; la carta online no puede): queda a $ 0 (`venta_items.regalo`), descuenta stock, guarda en `precio_lista` lo que vale en la carta y anota "Anotó un regalo" en Actividad. Una venta que da $ 0 se cierra sin cobro (`registrar_venta_local` con `pagos = []`, el "regalo suelto"). Finanzas los muestra aparte (a precio de carta) y el Excel trae la hoja Regalos; no se restan de la ganancia porque la mercadería ya está en Gastos.
+**Productos sin cargo:** cualquier ítem puede ir con `"regalo": true` (solo desde el panel; la carta online no puede): queda a $ 0 (`venta_items.regalo`), descuenta stock, guarda en `precio_lista` lo que vale en la carta y queda en Actividad. Una venta que da $ 0 se cierra sin cobro. En pantalla, tickets y Excel siempre dice "Sin cargo".
 
 **Cancha de fútbol:** pestaña *Cancha*. Grilla del día (08 a 24 h) y lista de turnos (`cancha_turnos`: día, hora, duración, a nombre de, precio). Un trigger no deja que dos turnos se pisen (también los que cruzan la medianoche). Al cobrar (`cobrar_turno_cancha`) se arma una venta del turno `cancha` con la línea "Alquiler de cancha" y se cobra con `_cobrar`: entra en la caja, en Finanzas, en los Excel y en las cuentas corrientes. `anular_cobro_cancha` borra esa venta y el turno vuelve a "falta cobrar". Un turno cobrado no cambia de precio ni se borra sin anular el cobro. Lo que consumen se anota en la misma venta del turno (`sumar_a_turno_cancha`) y se cobra todo junto; si se sacan todos los consumos sin seña, la venta se borra y el turno vuelve a "falta cobrar". Con consumos, `anular_cobro_cancha` deja la cuenta abierta en vez de borrarla. Señas: `senar_turno_cancha` (el cobro final descuenta lo pagado) y `cerrar_turno_con_sena` si no vienen. Turnos fijos: `cancha_fijos`; `preparar_turnos_fijos(fecha)` los anota en el día que se mira (desde hoy) y borrar ese turno lo libera solo ese día (`cancha_fijos_libres`). El precio por hora (`ajustes.cancha_precio_hora`) lo fija el dueño y el empleado no puede cobrar otro.
 
-**Stock (solo kiosco):** las categorías con `controla_stock` (Bebidas y Golosinas) son las únicas con stock (`comidas.stock`, null = sin control). El trigger `venta_items_stock` lo descuenta con cada venta y lo devuelve al sacar productos, cancelar o borrar; cada movimiento queda en `stock_movimientos`. El stock no se escribe a mano: entra con `cargar_mercaderia` y se corrige con `ajustar_stock` (dueño). `stock_minimo` dispara el aviso de stock bajo. Un pedido web no puede llevar más de lo que hay (la carta además oculta las que están en 0); en el local se permite quedar en negativo y la venta en caja avisa. Si una venta es solo de kiosco, la comanda de cocina es opcional: en la venta en caja queda destildada y los pedidos web no la imprimen solos (salvo que se active en *Ticketera*).
+**Stock de bebidas y golosinas:** las categorías con `controla_stock` (Bebidas y Golosinas) son las únicas con stock (`comidas.stock`, null = sin control). El trigger `venta_items_stock` lo descuenta con cada venta y lo devuelve al sacar productos, cancelar o borrar; cada movimiento queda en `stock_movimientos`. El stock no se escribe a mano: entra con `cargar_compra` y se corrige con el conteo de los lunes (dueño). `stock_minimo` dispara el aviso de stock bajo. Un pedido web no puede llevar más de lo que hay (la carta además oculta las que están en 0); en el local se permite quedar en negativo y la venta en caja avisa. Si una venta es solo de kiosco, la comanda de cocina es opcional: en la venta en caja queda destildada y los pedidos web no la imprimen solos (salvo que se active en *Ticketera*).
 
-**Usuarios y permisos:** la tabla `admins` tiene un `rol`: `dueno` (todo) o `empleado` (Venta noche, Venta mediodía, Cancha, Caja y Cuentas corrientes, sin poder cambiar precios, anular cobros, borrar ventas cobradas ni arqueos, ajustar stock ni ver gastos). `mi_rol()` le dice al panel qué mostrar (`hooks/useRol.js`); lo que manda es la base: triggers que miran `current_user = 'authenticated'` (alguien desde el panel tocando una tabla) y `es_dueno()` (`_solo_dueno`, `_solo_estas_columnas`, `_proteger_venta`, `_precio_cancha`), y las funciones de anulación piden dueño. Todo lo importante queda en `actividad` (triggers `_actividad` y `_registrar`), que solo lee el dueño y nadie puede editar. Cómo dar de alta empleados: [GUIA-SUPABASE.md](GUIA-SUPABASE.md#usuarios-empleados-sin-gastos-ni-finanzas).
+**Usuarios y permisos:** la tabla `admins` tiene un `rol`: `dueno` (todo) o `empleado` (Caja, Ventas, Cuentas abiertas y Cuentas corrientes, y anotar la mercadería que llega sin ver precios ni costos; sin poder cambiar precios, anular cobros, borrar ventas cobradas ni arqueos, ajustar stock ni ver gastos). `mi_rol()` le dice al panel qué mostrar (`hooks/useRol.js`); lo que manda es la base: triggers que miran `current_user = 'authenticated'` (alguien desde el panel tocando una tabla) y `es_dueno()` (`_solo_dueno`, `_solo_estas_columnas`, `_proteger_venta`, `_precio_cancha`), y las funciones de anulación piden dueño. Todo lo importante queda en `actividad` (triggers `_actividad` y `_registrar`), que solo lee el dueño y nadie puede editar. Cómo dar de alta empleados: [GUIA-SUPABASE.md](GUIA-SUPABASE.md#usuarios-empleados-sin-gastos-ni-finanzas).
 
 **Caja:** cada apertura es un arqueo (`abrir_caja`, solo uno abierto). Muestra el efectivo que tiene que haber (inicial + ventas en efectivo + pagos de cuentas corrientes + ingresos − retiros − gastos pagados con la caja), lo vendido por forma de pago y por turno, y los movimientos. Se cierra con el conteo de billetes (`cerrar_caja`): queda guardado con una copia de los totales, la diferencia (faltante o sobrante) y se imprime. **Un arqueo cerrado no se puede editar** (lo bloquean triggers, también sus cobros, movimientos y gastos); si hubo un error se borra, y sus cobros se pueden sumar a la próxima caja.
 
 **Cuentas corrientes:** clientes con DNI/CUIT, teléfono y límite de crédito opcional. Estado de cuenta con debe, haber y saldo, y la comanda de cada consumo. Se registran pagos parciales o se **cierra la cuenta** cobrando el saldo completo (`cobrar_cuenta_corriente`). Vista `clientes_saldos`.
 
-**Gastos y costos:** categorías contables, costo fijo o variable, proveedor, comprobante, pagado o pendiente (con vencimiento y aviso de vencidos) y si se pagó con la plata de la caja.
+**Rentabilidad (solo dueño), de lunes a lunes:** `rentabilidad_semanas(desde, cuantas)` trae los datos y `lib/rentabilidad.js` hace las cuentas (`npm run probar`).
+- *Stock:* se cuenta todo el lunes (`guardar_conteo`); el conteo final de una semana es el inicial de la siguiente. **Mercadería usada = stock inicial + compras − stock final.** Lo que falta contra lo que tendría que haber según las ventas y recetas es la merma. Bebidas y golosinas en `comidas.stock`; carne, pan, envases y limpieza en `insumos`.
+- *Compras:* `cargar_compra` suma stock, actualiza el costo y anota el gasto solo. Si la carga un empleado va sin precio y el dueño lo completa (`costear_compra`).
+- *Caja de ingreso y de egreso:* lo cobrado contra lo pagado. No es la ganancia: comprar para dos semanas baja la caja, no la ganancia.
+- *Costo de cada plato:* receta (`recetas`, en gramos, ml o unidades) + personal + demás costos fijos, repartidos por los platos que se venden por semana (`promedio_ventas`, últimas semanas completas). Contra la ganancia buscada (`costos_ajustes.ganancia_objetivo`, 20 % de fábrica) aconseja subir, mantener o que hay margen para bajar.
+- *Cierre:* `cerrar_semana` guarda los números de esa semana para que no cambien aunque después suban los precios; `reabrir_semana` permite corregir.
 
-**Finanzas:** ganancia del período (ventas − gastos), dinero que entró y que quedó, por cobrar, por pagar y **libre para gastar** (lo cobrado menos lo pagado y menos las facturas pendientes), con gráfico y explicación de cada número.
+**Gastos:** categorías contables, costo fijo o variable, proveedor, comprobante, pagado o pendiente (con vencimiento y aviso de vencidos) y si se pagó con la plata de la caja.
+
+**Finanzas:** ganancia del período (ventas − gastos), dinero que entró y que quedó, por cobrar, por pagar y **libre para gastar** (lo cobrado menos lo pagado y menos las facturas pendientes), con gráfico y explicación de cada número. Resta los gastos del día en que se pagan; la ganancia de Rentabilidad resta la mercadería que se usó, por eso no dan igual.
 
 **Excel para el contador:** cada sección descarga su planilla `.xlsx` (ventas, detalle de productos, arqueos, cuentas corrientes, estado de cuenta, gastos) y Finanzas arma el **reporte contable** completo en un solo archivo (resumen, ventas, productos, cobros, gastos, arqueos y cuentas corrientes), con importes en pesos, fechas reales, filtros y totales con fórmula. ExcelJS se descarga recién al exportar.
 
@@ -133,7 +148,7 @@ npm run preview   # sirve dist/ para probar el build
 
 **Pedidos en vivo:** `usePedidosEnVivo` escucha la tabla `ventas` con Supabase Realtime (y revisa cada 30 s por las dudas). Con un pedido web nuevo suena un aviso (`lib/sonido.js`), aparece un aviso en el panel y, si la pestaña no está a la vista y se dieron permisos, una notificación del navegador.
 
-**Horario de atención:** tabla `horarios` (un horario por turno y por día, hora de Argentina; el de la noche es el que controla la carta; si `desde > hasta` cruza la medianoche, si son iguales es todo el día). `crear_pedido` rechaza pedidos cuando `local_abierto()` da falso, y la carta muestra el cartel de cerrado y bloquea el botón (`lib/horarios.js`, misma regla). Se edita en el panel, pestaña Horarios.
+**Horario de atención:** tabla `horarios` (un horario por turno y por día, hora de Argentina; el de la noche es el que controla la carta; si `desde > hasta` cruza la medianoche, si son iguales es todo el día). `crear_pedido` rechaza pedidos cuando `local_abierto()` da falso, y la carta muestra el cartel de cerrado y bloquea el botón (`lib/horarios.js`, misma regla). Se edita en el panel: Ventas → Comidas de la carta → Horarios.
 
 **Imágenes:** se achican a 1200 px y se comprimen en el navegador, se suben a Cloudinary con una firma que da `api/cloudinary.js` (con `format=webp`, así siempre quedan en WebP) y se borra la anterior al reemplazarla o al borrar la comida. En la carta se piden recortadas con `c_fill,g_auto` (la comida queda centrada) al tamaño de cada recuadro.
 
