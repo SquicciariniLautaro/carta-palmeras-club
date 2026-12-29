@@ -3,11 +3,10 @@ import { mostrarTelefono } from "../../lib/mensajesCliente";
 import { IconoAnular, IconoBasura, IconoCheck, IconoEditar, IconoImpresora, IconoRecibo, IconoWhatsApp } from "../ui/Iconos";
 import Modal from "../ui/Modal";
 import { SelectorEstado } from "./EstadoPedido";
+import { nombreUsuario, useRol } from "../../hooks/useRol";
 import { METODOS_PAGO, TURNOS, estaAbierto } from "./ventasUtils";
 
 // La cuenta completa: productos, totales, cobros, comanda y cierre
-import { nombreUsuario, useRol } from "../../hooks/useRol";
-
 export default function DetalleVenta({ venta, onCerrarModal, onEstado, onCobrar, onAnularCobro, onEditar, onBorrar, onImprimir, onAvisar, procesando }) {
   const pagos = venta?.pagos ?? [];
   const { esDueno } = useRol();
@@ -40,7 +39,7 @@ export default function DetalleVenta({ venta, onCerrarModal, onEstado, onCobrar,
           </dl>
 
           <div className="overflow-x-auto">
-            <table className="cifras w-full min-w-[420px] text-left">
+            <table className="cifras w-full min-w-[300px] text-left">
               <thead className="text-xs text-tinta-suave">
                 <tr className="border-b border-borde">
                   <th className="py-2 font-medium">Producto</th>
@@ -55,11 +54,12 @@ export default function DetalleVenta({ venta, onCerrarModal, onEstado, onCobrar,
                     <td className="py-2">
                       {i.nombre}
                       {i.detalle && <span className="block text-xs text-tinta-suave">{i.detalle}</span>}
+                      {i.promo_nombre && <span className="block text-xs font-semibold text-brasa">{i.promo_nombre}</span>}
                       {!i.comida_id && <span className="ml-1 text-xs text-tinta-suave">(borrada)</span>}
                     </td>
                     <td className="py-2 text-right">{i.cantidad}</td>
                     <td className="py-2 text-right">
-                      {i.regalo ? <span className="text-xs font-semibold text-regalo">Regalo (vale {formatearPesos(i.precio_lista)})</span> : formatearPesos(i.precio_unitario)}
+                      {i.regalo ? <span className="text-xs font-semibold text-sincargo">Sin cargo (vale {formatearPesos(i.precio_lista)})</span> : formatearPesos(i.precio_unitario)}
                     </td>
                     <td className="py-2 text-right">{formatearPesos(i.subtotal)}</td>
                   </tr>

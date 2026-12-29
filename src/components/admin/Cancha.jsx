@@ -6,7 +6,6 @@ import { leerConfigImpresora } from "../../lib/impresion";
 import { useCaja, useClientes } from "../../hooks/useCaja";
 import { useRol } from "../../hooks/useRol";
 import {
-  IconoAnular,
   IconoBasura,
   IconoCalendario,
   IconoCheck,
@@ -16,7 +15,6 @@ import {
   IconoMas,
   IconoPelota,
   IconoRecibo,
-  IconoRegalo,
   IconoTransferencia,
   IconoVaso,
 } from "../ui/Iconos";
@@ -56,6 +54,13 @@ import {
 // Horas que se muestran en la grilla del día (el turno puede empezar a cualquier hora).
 // La última es la de las 00:00: queda en la grilla de la noche anterior.
 const HORAS = Array.from({ length: 17 }, (_, i) => i + 8); // de 08:00 a 00:00
+const ACCION_CHICA = "inline-flex min-h-10 items-center rounded-lg px-2 text-xs font-medium text-tinta-suave hover:bg-borde hover:text-tinta";
+const ESTADOS_HORA = {
+  libre: { nombre: "Libre", clase: "border-borde bg-papel text-tinta-suave hover:border-cancha hover:text-cancha" },
+  reservado: { nombre: "Reservado, falta cobrar", clase: "border-amber-300 bg-amber-100 text-amber-950" },
+  senado: { nombre: "Señado", clase: "border-sky-300 bg-sky-100 text-sky-950" },
+  cobrado: { nombre: "Cobrado", clase: "border-cancha bg-cancha text-white" },
+};
 const DURACIONES = [60, 90, 120, 150, 180, 240];
 const DIAS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
 
@@ -646,7 +651,7 @@ function PrecioCancha({ precioHora, onCerrar, onGuardado }) {
   );
 }
 
-function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, onNoVino, onSumar, onRegalo, onEditarConsumos }) {
+function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, onNoVino, onSumar, onEditarConsumos }) {
   const { esDueno } = useRol();
   const cobrado = estaCobrado(turno);
   const senado = estaSenado(turno);
@@ -654,7 +659,7 @@ function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, 
   const consumos = consumosDe(turno);
   const totalConsumos = consumos.reduce((acc, i) => acc + Number(i.subtotal), 0);
   return (
-    <li className={`tarjeta grid gap-3 p-4 sm:grid-cols-[110px_minmax(0,1fr)_auto] sm:items-center ${cobrado ? "" : "bg-cancha-suave/40"}`}>
+    <li className={`tarjeta grid gap-3 p-4 lg:grid-cols-[110px_minmax(0,1fr)_auto] lg:items-center ${cobrado ? "" : "bg-cancha-suave/40"}`}>
       <div>
         <p className="cifras text-lg font-bold leading-tight">{horario(turno)}</p>
         <p className="text-xs text-tinta-suave">{textoDuracion(turno.minutos)}</p>
@@ -672,9 +677,7 @@ function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, 
                 <span className="min-w-0 truncate">
                   <strong>{i.cantidad}x</strong> {i.nombre}
                   {i.regalo && (
-                    <span className="ml-1 inline-flex items-center gap-0.5 font-semibold text-regalo">
-                      <IconoRegalo className="size-3" /> regalo
-                    </span>
+                    <span className="ml-1 font-semibold text-sincargo">sin cargo</span>
                   )}
                 </span>
                 <span className="cifras shrink-0">{i.regalo ? "$ 0" : formatearPesos(i.subtotal)}</span>
@@ -708,63 +711,56 @@ function TarjetaTurno({ turno, onCobrar, onSenar, onEditar, onBorrar, onAnular, 
           )}
         </p>
       </div>
-      <div className="flex flex-wrap justify-end gap-2">
-        {cobrado ? (
-          <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={() => imprimirTicketDeVenta(turno.ventas.id)}>
-            <IconoRecibo className="size-4" /> Ticket
-          </button>
-        ) : (
-          <>
-            <button type="button" className="boton bg-emerald-600 px-3 py-2 text-xs text-white hover:bg-emerald-700" onClick={onCobrar}>
-              <IconoCheck className="size-4" /> Cobrar
+      <div className="space-y-1">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+          {cobrado ? (
+            <button type="button" className="boton-secundario min-h-11 px-3" onClick={() => imprimirTicketDeVenta(turno.ventas.id)}>
+              <IconoRecibo className="size-4" /> Ticket
             </button>
-            <button
-              type="button"
-              className="boton-secundario px-3 py-2 text-xs"
-              onClick={() => imprimirCuentaTurno(turno)}
-              title="Imprimir la cuenta para llevarle al cliente, sin cobrarla (el turno sigue abierto)"
-            >
-              <IconoImpresora className="size-4" /> Imprimir cuenta
-            </button>
-            <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onSumar} title="Anotar lo que consumen: se cobra junto con el alquiler">
-              <IconoVaso className="size-4" /> Consumos
-            </button>
-            <button type="button" className="boton-secundario px-3 py-2 text-xs text-regalo" onClick={onRegalo} title="Anotar algo de regalo (ej.: la cerveza que va con la cancha)">
-              <IconoRegalo className="size-4" /> Regalo
-            </button>
-            <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onSenar}>
+          ) : (
+            <>
+              <button type="button" className="boton col-span-2 min-h-11 bg-emerald-700 px-4 text-white hover:bg-emerald-800" onClick={onCobrar}>
+                <IconoCheck className="size-4" /> Cobrar
+              </button>
+              <button type="button" className="boton-secundario min-h-11 px-3" onClick={onSumar} title="Anotar lo que consumen (o lo que va incluido sin cargo): se cobra junto con el alquiler">
+                <IconoVaso className="size-4" /> Consumos
+              </button>
+              <button type="button" className="boton-secundario min-h-11 px-3" onClick={() => imprimirCuentaTurno(turno)} title="Imprimir la cuenta para llevarle al cliente, sin cobrarla (el turno sigue abierto)">
+                <IconoImpresora className="size-4" /> Imprimir
+              </button>
+            </>
+          )}
+        </div>
+        <div className="flex flex-wrap justify-end gap-x-1">
+          {!cobrado && (
+            <button type="button" className={ACCION_CHICA} onClick={onSenar}>
               Señar
             </button>
-            {consumos.length > 0 && (
-              <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onEditarConsumos} title="Corregir o sacar consumos">
-                <IconoEditar className="size-4" /> Corregir consumos
-              </button>
-            )}
-          </>
-        )}
-        {esDueno && senado && consumos.length === 0 && (
-          <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onNoVino}>
-            No vino
+          )}
+          {!cobrado && consumos.length > 0 && (
+            <button type="button" className={ACCION_CHICA} onClick={onEditarConsumos} title="Corregir o sacar consumos">
+              Corregir consumos
+            </button>
+          )}
+          {esDueno && senado && consumos.length === 0 && (
+            <button type="button" className={ACCION_CHICA} onClick={onNoVino}>
+              No vino
+            </button>
+          )}
+          {esDueno && turno.venta_id && (
+            <button type="button" className={ACCION_CHICA} onClick={onAnular}>
+              {cobrado ? "Anular cobro" : "Anular seña"}
+            </button>
+          )}
+          <button type="button" className={ACCION_CHICA} onClick={onEditar}>
+            Editar turno
           </button>
-        )}
-        {esDueno && turno.venta_id && (
-          <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onAnular}>
-            <IconoAnular className="size-4" /> {cobrado ? "Anular cobro" : "Anular seña"}
-          </button>
-        )}
-        <button type="button" className="boton-secundario px-3 py-2 text-xs" onClick={onEditar}>
-          <IconoEditar className="size-4" /> Editar
-        </button>
-        {!turno.venta_id && (
-          <button
-            type="button"
-            className="boton-secundario px-3 py-2 text-xs hover:text-brasa"
-            onClick={onBorrar}
-            aria-label={turno.fijo_id ? `Liberar este día del turno fijo de ${turno.cliente_nombre}` : `Borrar el turno de ${turno.cliente_nombre}`}
-          >
-            <IconoBasura className="size-4" /> {turno.fijo_id ? "Liberar día" : ""}
-          </button>
-        )}
+          {!turno.venta_id && (
+            <button type="button" className={`${ACCION_CHICA} hover:text-rojo`} onClick={onBorrar} aria-label={turno.fijo_id ? `Liberar este día del turno fijo de ${turno.cliente_nombre}` : `Borrar el turno de ${turno.cliente_nombre}`}>
+              {turno.fijo_id ? "Liberar día" : "Borrar"}
+            </button>
+          )}
+        </div>
       </div>
     </li>
   );
@@ -784,7 +780,7 @@ export default function Cancha({ comidas = [], categorias = [], actualizacion = 
   const [aBorrar, setABorrar] = useState(null);
   const [aAnular, setAAnular] = useState(null);
   const [noVino, setNoVino] = useState(null);
-  const [aSumar, setASumar] = useState(null); // { tipo: "turno", turno, regalo }
+  const [aSumar, setASumar] = useState(null); // { tipo: "turno", turno }
   const [consumosAEditar, setConsumosAEditar] = useState(null); // venta del turno
   const [verFijos, setVerFijos] = useState(false);
   const [editarPrecio, setEditarPrecio] = useState(false);
@@ -879,7 +875,7 @@ export default function Cancha({ comidas = [], categorias = [], actualizacion = 
             <IconoPelota className="size-6" />
           </span>
           <div>
-            <p className="text-lg font-bold uppercase tracking-wide">Cancha</p>
+            <h2 className="text-lg font-bold">Cancha</h2>
             <p className="text-xs text-white/75">
               {precioHora != null ? `${formatearPesos(precioHora)} la hora` : "Precio por hora sin fijar"}
               {esDueno && (
@@ -939,37 +935,34 @@ export default function Cancha({ comidas = [], categorias = [], actualizacion = 
       </div>
 
       <div>
-        <p className="etiqueta">Grilla del día (tocá una hora libre para reservarla)</p>
-        <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-9 lg:grid-cols-17">
+        <h2 className="text-sm font-semibold">Grilla del día</h2>
+        <p className="mb-2 text-xs text-tinta-suave">Tocá una hora libre para reservarla.</p>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] gap-2">
           {HORAS.map((h) => {
             const turno = ocupada(h);
+            const estado = !turno ? "libre" : estaCobrado(turno) ? "cobrado" : estaSenado(turno) ? "senado" : "reservado";
             return (
               <button
                 key={h}
                 type="button"
                 onClick={() => (turno ? setFormulario(turno) : setFormulario({ fecha, desde: aHora(h * 60) }))}
                 title={turno ? `${horario(turno)} · ${turno.cliente_nombre}` : "Libre"}
-                aria-label={turno ? `${aHora(h * 60)} ocupada: ${turno.cliente_nombre}` : `${aHora(h * 60)} libre: reservar`}
-                className={`rounded-lg border px-1 py-2 text-center text-xs font-semibold transition ${
-                  !turno
-                    ? "border-borde bg-papel text-tinta-suave hover:border-cancha hover:text-cancha"
-                    : estaCobrado(turno)
-                      ? "border-cancha bg-cancha text-white"
-                      : estaSenado(turno)
-                        ? "border-cancha bg-cancha/60 text-white"
-                        : "border-cancha bg-cancha-suave text-cancha"
-                }`}
+                aria-label={turno ? `${aHora(h * 60)} ocupada: ${turno.cliente_nombre} (${ESTADOS_HORA[estado].nombre})` : `${aHora(h * 60)} libre: reservar`}
+                className={`min-h-16 min-w-0 rounded-xl border px-2.5 py-2 text-left transition ${ESTADOS_HORA[estado].clase}`}
               >
-                {aHora(h * 60)}
-                <span className="block truncate text-[10px] font-normal">{turno ? turno.cliente_nombre : "Libre"}</span>
+                <span className="cifras block text-base font-bold leading-tight">{aHora(h * 60)}</span>
+                <span className="block truncate text-xs">{turno ? turno.cliente_nombre : "Libre"}</span>
               </button>
             );
           })}
         </div>
-        <p className="mt-1 text-xs text-tinta-suave">
-          Verde lleno: cobrado · Verde medio: señado · Verde claro: reservado, falta cobrar. Si se quedan consumiendo, anotalo en "Consumos" del turno
-          y se cobra todo junto.
-        </p>
+        <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-tinta-suave" aria-label="Colores de la grilla">
+          {Object.values(ESTADOS_HORA).map((e) => (
+            <li key={e.nombre} className="flex items-center gap-1.5">
+              <span className={`size-3 rounded border ${e.clase}`} /> {e.nombre}
+            </li>
+          ))}
+        </ul>
       </div>
 
       {cargando ? (
@@ -997,7 +990,6 @@ export default function Cancha({ comidas = [], categorias = [], actualizacion = 
               onAnular={() => setAAnular(t)}
               onNoVino={() => setNoVino(t)}
               onSumar={() => setASumar({ tipo: "turno", turno: t })}
-              onRegalo={() => setASumar({ tipo: "turno", turno: t, regalo: true })}
               onEditarConsumos={() => setConsumosAEditar(t.ventas)}
             />
           ))}

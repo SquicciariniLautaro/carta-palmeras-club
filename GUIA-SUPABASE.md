@@ -260,6 +260,21 @@ Cada semana: cargar las compras, contar el stock el mismo día y mirar "Cuánto 
 
 Los productos vendidos antes de cargar los costos usan el costo de hoy. Desde que se cargan, cada venta guarda el costo que tenía en ese momento: si después aumenta la carne, la ganancia de los meses anteriores no cambia.
 
+## Actualización del 28/12/2026: rediseño, promos y rentabilidad por semana
+
+Corré `supabase/actualizacion-2026-12-28-rediseno.sql` (SQL Editor → New query → pegar todo → Run) **antes de publicar el código nuevo**. El panel anterior sigue andando con la base ya actualizada. No borra ventas ni productos y se puede volver a correr. Al final muestra 5 tablas. Después de esta, **no vuelvas a correr las actualizaciones anteriores**: pisarían funciones nuevas con versiones viejas.
+
+Desde ahí el día del negocio va de 6 a 6 de la mañana y la semana de lunes a lunes.
+
+**La primera vez, en Rentabilidad:**
+
+1. *Platos y precios → Insumos:* cargar todo lo que se compra para trabajar (carne, pan, queso, cajas, bolsas, limpieza).
+2. *Stock y compras → Contar stock inicial:* contar todo un lunes, antes de abrir.
+3. *Gastos y personal → Personal y costos fijos:* cuánto cobra cada uno (por turno, semana, hora o mes), alquiler, luz, gas e impuestos.
+4. *Platos y precios:* la receta de cada plato, en gramos o unidades, y la ganancia buscada.
+
+**Todas las semanas:** cargar cada compra cuando llega, los gastos cuando se pagan, contar el lunes siguiente y tocar *Cerrar la semana*.
+
 ## Si algo no anda
 
 | Qué ves | Qué pasa | Cómo se arregla |
@@ -270,7 +285,8 @@ Los productos vendidos antes de cargar los costos usan el costo de hoy. Desde qu
 | "Correo o contraseña incorrectos" | Usuario o clave mal | Authentication → Users: restablecé la contraseña |
 | Al subir una foto dice "No tenés permisos" | El usuario no es administrador | Paso 5 |
 | Rentabilidad dice "Falta correr la actualización de la base" o no se puede guardar un gasto | No se corrió la actualización del 22/12/2026 | Corré `supabase/actualizacion-2026-12-22-rentabilidad.sql` |
-| Pedido enviado pero no aparece en Ventas | Mirá el filtro de fechas y de estado | Probá **Últimos 30 días** y estado **Todos** |
+| No abren Promos o Rentabilidad, o no se puede cargar una compra | No se corrió la actualización del 28/12/2026 | Corré `supabase/actualizacion-2026-12-28-rediseno.sql` |
+| Pedido enviado pero no aparece en Ventas | Puede ser de otro día (el día cambia a las 6 de la mañana) | Tocá **Ayer**, o buscalo en Rentabilidad → **Historial de ventas** |
 
 ## Cosas que conviene saber
 
@@ -281,7 +297,7 @@ Los productos vendidos antes de cargar los costos usan el costo de hoy. Desde qu
 - **Stock:** solo lo llevan las categorías marcadas como **Kiosco** (Bebidas y Golosinas; se marca en Categorías). La noche y el mediodía comparten la heladera: cada bebida se carga **una sola vez** (no la repitas en el mediodía) y se vende desde cualquiera de los dos. Se maneja en la pestaña **Stock**, que es la misma en los dos turnos: "Cargar mercadería" suma lo que entra (empleado o dueño) y "Ajustar" corrige con lo que se contó (solo el dueño). Cada venta lo descuenta sola y todo queda en el historial, con quién lo hizo. Arriba del panel aparece un aviso cuando algo llega al mínimo. Con stock 0 la comida deja de verse en la carta; en el local se puede vender igual (queda en negativo para que se vea la diferencia). Las comidas de cocina no llevan stock: si un día no hay algo, desactivala (interruptor **Activo**).
 - **Cancha:** pestaña **Cancha** del panel. Se reservan turnos por hora (no deja pisar dos turnos) y se cobran como cualquier venta: efectivo, transferencia o cuenta corriente, con la caja abierta. Si se quedan tomando o comiendo, se anota en **Consumos** del mismo turno y al cobrar se cobra todo junto (alquiler + consumos). Si dejan **seña** se registra con "Señar" (entra en la caja) y al cobrar se cobra solo lo que falta; si no vienen, el dueño lo cierra con "No vino" y queda la seña. Los **turnos fijos** ("Turnos fijos") se anotan solos cada semana; si un día no vienen, "Liberar día".
 - **Cuentas abiertas (pagan al final):** pestaña **Cuentas abiertas**. "Nueva cuenta" abre una mesa o una cuenta de barra con lo primero que piden; después cada tarjeta tiene **Sumar** (lo que van pidiendo), **Regalo**, **Precuenta** (ticket para mostrar cuánto van) y **Cobrar y cerrar**. Ahí también aparecen los turnos de cancha de hoy (y de los últimos días) que falta cobrar. Arriba se ve cuánto falta cobrar en total. Los pedidos de delivery y de la carta siguen en Venta noche, aparte.
-- **Regalos:** botón **Regalo** en cada cuenta o turno de cancha, o **Anotar regalo** para uno suelto (sin cuenta). Va a $ 0, descuenta el stock y queda anotado con lo que vale en la carta: se ve en Cuentas abiertas ("Regalado hoy"), en Finanzas (Regalos y cortesías, y hoja Regalos del Excel) y, para el dueño, en Actividad con quién lo anotó. No se resta otra vez de la ganancia porque lo que costó la mercadería ya está en Gastos.
+- **Productos sin cargo:** en cada cuenta o turno de cancha se elige **Sin cargo** al sumar, o **Producto sin cargo** (Cuentas abiertas) para uno suelto. Va a $ 0, descuenta el stock y queda anotado con lo que vale en la carta, en Actividad y en Finanzas.
 - **Fotos:** se suben desde el panel (Comidas → Editar). Se achican solas a 1200 px, se guardan en Cloudinary en WebP y en la carta se ven centradas en la comida.
 - **Seguridad:** la clave que usa la página es pública a propósito. Lo que protege los datos son las reglas (RLS) del archivo SQL: cualquiera puede ver el menú y mandar un pedido, pero solo el administrador puede cambiar productos o ver las ventas.
 - **Copias de seguridad:** el plan gratuito de Supabase pausa los proyectos sin uso durante una semana. Si pasa, entrá al panel de Supabase y tocá **Restore project**.

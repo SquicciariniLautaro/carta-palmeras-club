@@ -1,53 +1,129 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { supabase, mensajeDeError } from "../../lib/supabase";
+import { calcularSemana } from "../../lib/rentabilidad";
+import { IconoActualizar, IconoBilletera, IconoBolsa, IconoCajon, IconoCandado, IconoCocina, IconoFlechaDerecha, IconoGrafico, IconoLibreta, IconoRecibo } from "../ui/Iconos";
+import Cargando from "../ui/Cargando";
+import Pestanas from "../ui/Pestanas";
 import RentabilidadResumen from "./RentabilidadResumen";
-import CostoPlatos from "./CostoPlatos";
-import Insumos from "./Insumos";
-import CostosFijos from "./CostosFijos";
-import ControlStock from "./ControlStock";
+import RentabilidadCaja from "./RentabilidadCaja";
+import RentabilidadStock from "./RentabilidadStock";
+import PreciosPlatos from "./PreciosPlatos";
+import GastosYPersonal from "./GastosYPersonal";
+import VendidoPorProducto from "./VendidoPorProducto";
+import HistorialVentas from "./HistorialVentas";
+import { sumarDias } from "./canchaUtils";
+import { textoSemana } from "./costosUtils";
+import { hoyInput, lunesDe } from "./ventasUtils";
+
+const SEMANAS = 6; // la elegida y las anteriores, para comparar
 
 const PESTANAS = [
-  { id: "resumen", nombre: "Cuánto gano" },
-  { id: "platos", nombre: "Costo de los platos" },
-  { id: "insumos", nombre: "Precios de insumos" },
-  { id: "fijos", nombre: "Costos fijos" },
-  { id: "stock", nombre: "Control de stock" },
+  { id: "resumen", nombre: "La semana", Icono: IconoGrafico },
+  { id: "caja", nombre: "Caja y facturación", Icono: IconoBilletera },
+  { id: "stock", nombre: "Stock y compras", Icono: IconoCajon },
+  { id: "platos", nombre: "Platos y precios", Icono: IconoCocina },
+  { id: "gastos", nombre: "Gastos y personal", Icono: IconoRecibo },
+  { id: "vendido", nombre: "Vendido por producto", Icono: IconoBolsa },
+  { id: "historial", nombre: "Historial de ventas", Icono: IconoLibreta },
 ];
+// Las que muestran una semana puntual; las demás tienen sus propias fechas
+const DE_LA_SEMANA = ["resumen", "caja", "stock"];
 
-// Rentabilidad (solo dueño): qué deja la cocina, las bebidas y la cancha
-// después de pagar lo que cuesta cada cosa.
-export default function Rentabilidad({ comidas, categorias, onCambioStock }) {
+function SelectorSemana({ lunes, onCambio, semana, onActualizar }) {
+  const actual = lunesDe(hoyInput());
+  const estado = semana?.cierre
+    ? { texto: "Cerrada", clase: "bg-emerald-100 text-emerald-900" }
+    : lunes === actual
+      ? { texto: "En curso", clase: "bg-sky-100 text-sky-900" }
+      : { texto: "Sin cerrar", clase: "bg-amber-100 text-amber-900" };
+  return (
+    <div className="tarjeta flex flex-wrap items-center gap-2 p-2">
+      <button type="button" className="boton-secundario size-11 p-0" onClick={() => onCambio(sumarDias(lunes, -7))} aria-label="Semana anterior">
+        <IconoFlechaDerecha className="size-4 rotate-180" />
+      </button>
+      <div className="min-w-0 flex-1 basis-40 text-center sm:flex-none sm:basis-auto sm:px-3">
+        <p className="cifras font-semibold leading-tight">{textoSemana(lunes)}</p>
+        <p className="text-xs text-tinta-suave">De lunes a lunes, desde las 6 h</p>
+      </div>
+      <button type="button" className="boton-secundario size-11 p-0" onClick={() => onCambio(sumarDias(lunes, 7))} disabled={lunes >= actual} aria-label="Semana siguiente">
+        <IconoFlechaDerecha className="size-4" />
+      </button>
+      <span className="h-0 basis-full sm:hidden" />
+      <span className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold ${estado.clase}`}>
+        {semana?.cierre && <IconoCandado className="size-3.5" />} {estado.texto}
+      </span>
+      <div className="ml-auto flex gap-2">
+        {lunes !== actual && (
+          <button type="button" className="boton-secundario min-h-11 px-3" onClick={() => onCambio(actual)}>
+            Esta semana
+          </button>
+        )}
+        <button type="button" className="boton-secundario size-11 p-0" onClick={onActualizar} aria-label="Actualizar los números">
+          <IconoActualizar className="size-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Rentabilidad (solo dueño): la semana de lunes a lunes. Lo que entró, lo que
+// salió, el stock, lo que cuesta cada plato y qué hacer con los precios.
+export default function Rentabilidad({ comidas, categorias, actualizacion = 0, onCambio }) {
   const [pestana, setPestana] = useState("resumen");
+  const [lunes, setLunes] = useState(() => lunesDe(hoyInput()));
+  const [resultado, setResultado] = useState({ lunes: null, semanas: [], error: null });
+  const [vuelta, setVuelta] = useState(0);
+
+  useEffect(() => {
+    let activo = true;
+    supabase.rpc("rentabilidad_semanas", { desde: lunes, cuantas: SEMANAS }).then(({ data, error }) => {
+      if (activo) setResultado({ lunes, semanas: data ?? [], error });
+    });
+    return () => {
+      activo = false;
+    };
+  }, [lunes, vuelta]);
+
+  const recargar = useCallback(() => {
+    setVuelta((x) => x + 1);
+    onCambio?.(); // el conteo y las compras cambian el stock que ven los demás
+  }, [onCambio]);
+
+  const semanas = useMemo(() => resultado.semanas.map(calcularSemana), [resultado.semanas]);
+  const semana = resultado.lunes === lunes ? semanas[semanas.length - 1] : null;
+  const comunes = { semana, semanas, lunes, onIr: setPestana, onSemana: setLunes, onCambio: recargar };
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-semibold">Rentabilidad</h1>
-        <p className="text-sm text-tinta-suave">Qué te deja la cocina, las bebidas y la cancha después de pagar lo que cuesta cada una.</p>
-      </div>
-      <nav className="flex flex-wrap gap-1 rounded-xl bg-borde/50 p-1" aria-label="Secciones de Rentabilidad">
-        {PESTANAS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            aria-pressed={pestana === p.id}
-            onClick={() => setPestana(p.id)}
-            className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium transition ${
-              pestana === p.id ? "bg-papel text-tinta shadow-sm" : "text-tinta-suave hover:text-tinta"
-            }`}
-          >
-            {p.nombre}
-          </button>
-        ))}
-      </nav>
+      <h1 className="text-xl font-semibold">Rentabilidad</h1>
+      <Pestanas etiqueta="Secciones de Rentabilidad" opciones={PESTANAS} valor={pestana} onCambio={setPestana} />
+
+      {DE_LA_SEMANA.includes(pestana) && <SelectorSemana lunes={lunes} onCambio={setLunes} semana={semana} onActualizar={recargar} />}
+
       {pestana === "platos" ? (
-        <CostoPlatos comidas={comidas} categorias={categorias} onIr={setPestana} />
-      ) : pestana === "insumos" ? (
-        <Insumos />
-      ) : pestana === "fijos" ? (
-        <CostosFijos />
+        <PreciosPlatos comidas={comidas} categorias={categorias} onIr={setPestana} onCambio={recargar} />
+      ) : pestana === "gastos" ? (
+        <GastosYPersonal onCambio={recargar} />
+      ) : pestana === "vendido" ? (
+        <VendidoPorProducto comidas={comidas} categorias={categorias} />
+      ) : pestana === "historial" ? (
+        <HistorialVentas comidas={comidas} categorias={categorias} actualizacion={actualizacion} onCambio={recargar} />
+      ) : resultado.error && resultado.lunes === lunes ? (
+        <div className="tarjeta p-6 text-center text-sm">
+          <p className="font-semibold">No se pudo calcular la semana.</p>
+          <p className="text-tinta-suave">{mensajeDeError(resultado.error, "Revisá la conexión. Si recién se actualizó el sistema, falta correr el SQL nuevo.")}</p>
+          <button type="button" className="boton-primario mt-3" onClick={recargar}>
+            Reintentar
+          </button>
+        </div>
+      ) : !semana ? (
+        <Cargando texto="Calculando la semana…" />
+      ) : pestana === "caja" ? (
+        <RentabilidadCaja {...comunes} />
       ) : pestana === "stock" ? (
-        <ControlStock onCambio={onCambioStock} />
+        <RentabilidadStock key={lunes} {...comunes} />
       ) : (
-        <RentabilidadResumen onIr={setPestana} />
+        <RentabilidadResumen {...comunes} />
       )}
     </div>
   );

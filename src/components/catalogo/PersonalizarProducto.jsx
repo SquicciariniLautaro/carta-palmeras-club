@@ -70,7 +70,17 @@ function Armado({ comida, maximo, onAgregar }) {
               nombre="variante"
               marcado={config.variante === v.nombre}
               onCambiar={() => setConfig((c) => ({ ...c, variante: v.nombre }))}
-              precio={<span className="font-semibold">{formatearPrecio(v.precio)}</span>}
+              precio={
+                <span className="text-right">
+                  {v.antes && (
+                    <s className="mr-1.5 text-xs text-tinta-suave">
+                      <span className="sr-only">Antes </span>
+                      {formatearPrecio(v.antes)}
+                    </s>
+                  )}
+                  <span className={`font-semibold ${v.antes ? "text-brasa" : ""}`}>{formatearPrecio(v.precio)}</span>
+                </span>
+              }
             >
               {v.nombre}
             </Opcion>

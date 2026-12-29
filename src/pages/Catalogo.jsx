@@ -3,6 +3,7 @@ import toast from "react-hot-toast";
 import { LIMITES, NEGOCIO } from "../config";
 import { supabase, mensajeDeError, supabaseConfigurado } from "../lib/supabase";
 import { normalizarTexto, tienePromo } from "../lib/formato";
+import { COLUMNAS_PROMO, cartaConPromos } from "../lib/promos";
 import { CONFIG_VACIA, claveLinea, itemParaPedido, precioLinea, textoConfig } from "../lib/opciones";
 import { armarMensajePedido, linkWhatsApp, mensajeConsulta, notaParaRegistro } from "../lib/whatsapp";
 import { estadoLocal, textoApertura } from "../lib/horarios";
@@ -22,10 +23,10 @@ import Preloader from "../components/catalogo/Preloader";
 import AvisoCerrado from "../components/catalogo/AvisoCerrado";
 import { IconoFlechaAbajo } from "../components/ui/Iconos";
 
-// Trae categorías, comidas activas y el horario de atención de la carta (turno noche)
+// Trae categorías, comidas activas, promos y el horario de atención de la carta (turno noche)
 async function obtenerCatalogo() {
   if (!supabaseConfigurado) throw new Error("Supabase no está configurado.");
-  const [cats, comidas, horarios] = await Promise.all([
+  const [cats, comidas, horarios, promos] = await Promise.all([
     supabase.from("categorias").select("id, nombre, orden").eq("turno", "noche").order("orden").order("nombre"),
     supabase
       .from("comidas")
@@ -33,12 +34,15 @@ async function obtenerCatalogo() {
       .eq("activo", true)
       .eq("turno", "noche"),
     supabase.from("horarios").select("dia, abierto, desde, hasta").eq("turno", "noche"),
+    // La base muestra al público solo las vigentes marcadas para la carta
+    supabase.from("promos").select(COLUMNAS_PROMO).eq("en_carta", true),
   ]);
   if (cats.error) throw cats.error;
   if (comidas.error) throw comidas.error;
   // Si falla el horario la carta igual se muestra (la base controla el horario al recibir el pedido)
   if (horarios.error) console.warn("No se pudo leer el horario", horarios.error);
-  return { categorias: cats.data, comidas: comidas.data, horarios: horarios.data ?? [] };
+  if (promos.error) console.warn("No se pudieron leer las promos", promos.error);
+  return { categorias: cats.data, horarios: horarios.data ?? [], ...cartaConPromos(comidas.data, promos.data ?? []) };
 }
 
 // Abre WhatsApp en otra pestaña. Si el navegador bloquea la ventana
@@ -64,7 +68,7 @@ const DURACION_INTRO_MS = 2100;
 
 function CatalogoContenido() {
   const carrito = useCarrito();
-  const [datos, setDatos] = useState({ categorias: [], comidas: [], horarios: [] });
+  const [datos, setDatos] = useState({ categorias: [], comidas: [], grupos: [], horarios: [] });
   const [estado, setEstado] = useState("cargando"); // cargando | listo | error
   const [primeraCarga, setPrimeraCarga] = useState(true);
   // La pantalla de carga se muestra al menos este tiempo para que se aprecie la marca
@@ -94,7 +98,7 @@ function CatalogoContenido() {
       setDatos(nuevos);
       setEstado("listo");
       setPrimeraCarga(false);
-      const porId = new Map(nuevos.comidas.map((c) => [c.id, c]));
+      const porId = new Map([...nuevos.comidas, ...nuevos.grupos].map((c) => [c.id, c]));
       const { items, cambios } = revalidarCarrito(itemsActuales, porId);
       if (cambios.length > 0) {
         reemplazar(items);
@@ -130,9 +134,9 @@ function CatalogoContenido() {
       .catch(() => setEstado("error"));
   }
 
-  const { categorias, comidas, horarios } = datos;
+  const { categorias, comidas, grupos, horarios } = datos;
   const local = useMemo(() => estadoLocal(horarios, new Date(ahora)), [horarios, ahora]);
-  const comidasPorId = useMemo(() => new Map(comidas.map((c) => [c.id, c])), [comidas]);
+  const comidasPorId = useMemo(() => new Map([...comidas, ...grupos].map((c) => [c.id, c])), [comidas, grupos]);
   const categoriasPorId = useMemo(() => new Map(categorias.map((c) => [c.id, c])), [categorias]);
 
   // Secciones de la carta, en el orden de las categorías: arriba las promos y al
@@ -154,17 +158,16 @@ function CatalogoContenido() {
       nombre: "Otros",
       comidas: comidas.filter((c) => !categoriasPorId.has(c.categoria_id) && coincide(c)).sort(ordenar),
     });
-    if (!texto) {
-      lista.unshift({
-        id: "promos",
-        nombre: "Promos",
-        bajada: "Aprovechá",
-        resaltada: true,
-        comidas: comidas.filter(tienePromo).sort(ordenar),
-      });
-    }
+    // Buscando, los rebajados ya salen en su categoría: arriba van solo los combos
+    lista.unshift({
+      id: "promos",
+      nombre: "Promos",
+      bajada: "Aprovechá",
+      resaltada: true,
+      comidas: [...grupos.filter(coincide), ...(texto ? [] : comidas.filter((c) => tienePromo(c) || c.enPromo).sort(ordenar))],
+    });
     return lista.filter((s) => s.comidas.length > 0);
-  }, [comidas, categorias, categoriasPorId, busqueda]);
+  }, [comidas, grupos, categorias, categoriasPorId, busqueda]);
 
   // Marca en la barra la sección que está a la vista mientras el cliente baja
   useEffect(() => {
@@ -283,7 +286,7 @@ function CatalogoContenido() {
 
     setEnviando(true);
     const { data, error } = await supabase.rpc("crear_pedido", {
-      items: lineas.map((l) => itemParaPedido(l.comida.id, l.cantidad, l.config)),
+      items: lineas.map((l) => itemParaPedido(l.comida, l.cantidad, l.config)),
       cliente_nombre: cliente || null,
       cliente_telefono: telefono || null,
       nota: notaParaRegistro({ nota, entrega, direccion }) || null,

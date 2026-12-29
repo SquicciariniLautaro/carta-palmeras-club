@@ -222,7 +222,7 @@ export function imprimirComanda(venta, opciones) {
 function filasItems(items) {
   return (items ?? [])
     .map(
-      (i) => `<div class="t-fila"><span>${i.cantidad} x ${esc(i.nombre)}${i.regalo ? " (regalo)" : ""}${
+      (i) => `<div class="t-fila"><span>${i.cantidad} x ${esc(i.nombre)}${i.regalo ? " (sin cargo)" : ""}${
         i.detalle ? `<br><span class="t-det">${esc(i.detalle)}</span>` : ""
       }${i.cantidad > 1 && !i.regalo ? `<br><span class="t-det">${esc(formatearPesos(i.precio_unitario))} c/u</span>` : ""}</span><span>${esc(
         formatearPesos(i.subtotal)

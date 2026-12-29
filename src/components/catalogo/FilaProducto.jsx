@@ -30,6 +30,7 @@ function PrecioFila({ comida }) {
 // abajo y a la derecha el botón para sumarlo al pedido.
 export default function FilaProducto({ comida, cantidad, onAgregar, onSumar, onRestar, onPersonalizar, onVerDetalle }) {
   const conOpciones = tieneOpciones(comida);
+  const enPromo = tienePromo(comida) || Boolean(comida.enPromo);
 
   return (
     <li className="flex items-center gap-3 py-3.5">
@@ -51,9 +52,9 @@ export default function FilaProducto({ comida, cantidad, onAgregar, onSumar, onR
           <span className="mb-1.5 min-w-4 flex-1 border-b-2 border-dotted border-tinta/20" aria-hidden="true" />
           <PrecioFila comida={comida} />
         </div>
-        {(comida.descripcion || tienePromo(comida)) && (
+        {(comida.descripcion || enPromo) && (
           <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-tinta-suave">
-            {tienePromo(comida) && (
+            {enPromo && (
               <span className="mr-1.5 rounded-full bg-brasa px-1.5 py-px text-[10px] font-bold uppercase text-fondo">
                 Promo
               </span>

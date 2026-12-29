@@ -14,7 +14,7 @@ async function consultarRol() {
 // Devuelve la sesión de Supabase, si el usuario puede entrar al panel y con qué rol.
 // sesion: undefined = cargando, null = sin sesión.
 // esAdmin: null = verificando, true / false.
-// rol: "dueno" (todo) o "empleado" (sin Gastos y costos ni Finanzas).
+// rol: "dueno" (todo) o "empleado" (sin Rentabilidad, Finanzas ni Actividad).
 export function useSesion() {
   const [sesion, setSesion] = useState(undefined);
   const [chequeo, setChequeo] = useState({ userId: null, rol: null, error: null });

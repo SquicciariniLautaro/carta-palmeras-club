@@ -54,9 +54,15 @@ export function fechaInput(fecha) {
   return `${d.getFullYear()}-${mes}-${dia}`;
 }
 
-// Clave de día local para agrupar ventas
-export function claveDia(fecha) {
-  return fechaInput(fecha);
+// La jornada va de 6 a 6: lo vendido a las 2 de la mañana es de la noche
+// anterior. Es la misma regla que _jornada() en la base.
+export const HORA_CORTE = 6;
+
+// Fecha y hora → jornada "YYYY-MM-DD"
+export function jornadaDe(fecha) {
+  const d = new Date(fecha);
+  d.setHours(d.getHours() - HORA_CORTE);
+  return fechaInput(d);
 }
 
 const formatoPesos = new Intl.NumberFormat("es-AR", {

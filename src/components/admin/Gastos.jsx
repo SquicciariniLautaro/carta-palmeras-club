@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
-import { supabase, mensajeDeError } from "../../lib/supabase";
-import { cantidad, fechaInput, formatearFecha, formatearPesos, formatearPorcentaje } from "../../lib/formato";
+import { supabase, mensajeDeError, traerTodo } from "../../lib/supabase";
+import { cantidad, fechaInput, formatearFecha, formatearPesos, formatearPorcentaje, formatearPrecio } from "../../lib/formato";
 import { descargarExcel } from "../../lib/excel";
 import { hojaGastos } from "../../lib/reportes";
 import { AREAS } from "../../lib/rentabilidad";
 import { useCaja } from "../../hooks/useCaja";
+import { usePeriodo } from "../../hooks/usePeriodo";
 import { IconoAlerta, IconoBasura, IconoCheck, IconoEditar, IconoExcel, IconoMas } from "../ui/Iconos";
 import Cargando from "../ui/Cargando";
 import Confirmar from "../ui/Confirmar";
+import Dato from "../ui/Dato";
 import Modal from "../ui/Modal";
-import { RANGOS_MES, calcularRango, hoyInput, sufijoArchivo, textoPeriodo } from "./ventasUtils";
+import SelectorFechas from "../ui/SelectorFechas";
+import TablaPaginada from "../ui/TablaPaginada";
+import { RANGOS_TODOS, hoyInput, sufijoArchivo, textoPeriodo } from "./ventasUtils";
 
 // Categorías contables de gastos de un local gastronómico (con su tipo habitual
 // y de qué parte del negocio son; sin área = general). Las tres primeras son
@@ -38,15 +42,18 @@ const CATEGORIAS = [
 
 const AREAS_GASTO = [...AREAS, { id: "general", nombre: "General (de todo el negocio)" }];
 
+const CATEGORIAS_MERCADERIA = CATEGORIAS.slice(0, 3).map((c) => c.nombre);
+const INICIAL = CATEGORIAS.find((c) => c.nombre.startsWith("Sueldos"));
+
 const METODOS_GASTO = { efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta" };
 
 function FormGasto({ gasto, onCerrar, onGuardado }) {
   const { caja } = useCaja();
   const [v, setV] = useState(() => ({
     fecha: gasto?.fecha ?? hoyInput(),
-    categoria: gasto?.categoria ?? CATEGORIAS[0].nombre,
-    tipo: gasto?.tipo ?? CATEGORIAS[0].tipo,
-    area: gasto ? (gasto.area ?? "general") : CATEGORIAS[0].area,
+    categoria: gasto?.categoria ?? INICIAL.nombre,
+    tipo: gasto?.tipo ?? INICIAL.tipo,
+    area: gasto?.area ?? "general",
     descripcion: gasto?.descripcion ?? "",
     proveedor: gasto?.proveedor ?? "",
     comprobante: gasto?.comprobante ?? "",
@@ -126,6 +133,11 @@ function FormGasto({ gasto, onCerrar, onGuardado }) {
           </select>
         </label>
       </div>
+      {!gasto && CATEGORIAS_MERCADERIA.includes(v.categoria) && (
+        <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+          Si es mercadería, conviene cargarla en "Stock y compras": suma al stock, actualiza el costo y anota este gasto solo.
+        </p>
+      )}
       <label className="block">
         <span className="etiqueta">De qué parte del negocio es</span>
         <select className="campo" value={v.area} onChange={cambiar("area")}>
@@ -135,11 +147,11 @@ function FormGasto({ gasto, onCerrar, onGuardado }) {
             </option>
           ))}
         </select>
-        {v.tipo === "fijo" && <span className="mt-1 block text-xs text-tinta-suave">Los fijos cuentan en Finanzas. En Rentabilidad se usan los de la lista Costos fijos.</span>}
+        {v.tipo === "fijo" && <span className="mt-1 block text-xs text-tinta-suave">Anota la plata que salió. Para la ganancia se usa la lista de "Personal y costos fijos".</span>}
       </label>
       <label className="block">
         <span className="etiqueta">Descripción *</span>
-        <input className="campo" maxLength={200} placeholder="Ej.: 20 kg de carne picada" value={v.descripcion} onChange={cambiar("descripcion")} />
+        <input className="campo" maxLength={200} placeholder="Ej.: sueldo de la semana del cocinero" value={v.descripcion} onChange={cambiar("descripcion")} />
       </label>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block">
@@ -262,11 +274,10 @@ function MarcarPagado({ gasto, onCerrar, onGuardado }) {
   );
 }
 
-// Gastos y costos del negocio
-export default function Gastos() {
-  const [rango, setRango] = useState("mes");
-  const [desdeTexto, setDesdeTexto] = useState(() => fechaInput(new Date(new Date().getFullYear(), new Date().getMonth(), 1)));
-  const [hastaTexto, setHastaTexto] = useState(hoyInput);
+// Todo lo que se paga: sueldos, alquiler, servicios, compras…
+export default function Gastos({ onCambio }) {
+  const fechas = usePeriodo("semana");
+  const { periodo } = fechas;
   const [categoria, setCategoria] = useState("");
   const [estado, setEstado] = useState("todos");
   const [resultado, setResultado] = useState({ clave: null, gastos: [], pendientes: [], error: null });
@@ -276,23 +287,26 @@ export default function Gastos() {
   const [aBorrar, setABorrar] = useState(null);
   const [borrando, setBorrando] = useState(false);
 
-  const periodo = useMemo(() => calcularRango(rango, desdeTexto, hastaTexto), [rango, desdeTexto, hastaTexto]);
   const clave = periodo ? `${periodo.desde.getTime()}-${periodo.hasta.getTime()}-${vuelta}` : null;
 
   useEffect(() => {
     if (!periodo) return;
     let activo = true;
     Promise.all([
-      supabase
-        .from("gastos")
-        .select("*")
-        .gte("fecha", fechaInput(periodo.desde))
-        .lt("fecha", fechaInput(periodo.hasta))
-        .order("fecha", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(5000),
-      supabase.from("gastos").select("id, monto, vencimiento, descripcion").eq("estado", "pendiente"),
-    ]).then(([g, p]) => activo && setResultado({ clave, gastos: g.data ?? [], pendientes: p.data ?? [], error: g.error || p.error }));
+      traerTodo(() =>
+        supabase
+          .from("gastos")
+          .select("*")
+          .gte("fecha", fechaInput(periodo.desde))
+          .lt("fecha", fechaInput(periodo.hasta))
+          .order("fecha", { ascending: false })
+          .order("created_at", { ascending: false })
+          .order("id")
+      ),
+      traerTodo(() => supabase.from("gastos").select("id, monto, vencimiento, descripcion").eq("estado", "pendiente").order("id")),
+    ])
+      .then(([gastos, pendientes]) => activo && setResultado({ clave, gastos, pendientes, error: null }))
+      .catch((error) => activo && setResultado({ clave, gastos: [], pendientes: [], error }));
     return () => {
       activo = false;
     };
@@ -320,7 +334,48 @@ export default function Gastos() {
   const hoy = hoyInput();
   const totalPorPagar = resultado.pendientes.reduce((acc, g) => acc + Number(g.monto), 0);
   const vencidos = resultado.pendientes.filter((g) => g.vencimiento && g.vencimiento < hoy);
-  const recargar = () => setVuelta((n) => n + 1);
+  const recargar = () => {
+    setVuelta((n) => n + 1);
+    onCambio();
+  };
+
+  const columnas = [
+    {
+      titulo: "Descripción",
+      enTarjeta: "titulo",
+      celda: (g) => (
+        <>
+          <span className="font-semibold">{g.descripcion}</span>
+          {(g.proveedor || g.comprobante) && (
+            <span className="block text-xs font-normal text-tinta-suave">{[g.proveedor, g.comprobante && `Comp. ${g.comprobante}`].filter(Boolean).join(" · ")}</span>
+          )}
+        </>
+      ),
+    },
+    { titulo: "Fecha", clase: "whitespace-nowrap", celda: (g) => formatearFecha(g.fecha) },
+    { titulo: "Categoría", celda: (g) => `${g.categoria}${g.es_compra ? "" : g.tipo === "fijo" ? " · fijo" : ""}` },
+    {
+      titulo: "Estado",
+      celda: (g) => {
+        if (g.estado === "pagado") {
+          return (
+            <span className="text-xs">
+              <span className="font-semibold text-emerald-700">Pagado</span> · {METODOS_GASTO[g.metodo]}
+              {g.caja_id && " de la caja"}
+            </span>
+          );
+        }
+        const vencido = g.vencimiento && g.vencimiento < hoy;
+        return (
+          <span className={`text-xs font-semibold ${vencido ? "text-rojo" : "text-brasa"}`}>
+            {vencido ? "Vencido" : "Pendiente"}
+            {g.vencimiento && <span className="font-normal"> · vence {formatearFecha(g.vencimiento)}</span>}
+          </span>
+        );
+      },
+    },
+    { titulo: "Monto", derecha: true, enTarjeta: "valor", celda: (g) => <strong>{formatearPesos(g.monto)}</strong> },
+  ];
 
   async function borrar() {
     setBorrando(true);
@@ -346,18 +401,10 @@ export default function Gastos() {
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">Gastos y costos</h1>
-          <p className="text-sm text-tinta-suave">Todo lo que sale del negocio: compras, sueldos, alquiler, servicios e impuestos.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="boton-secundario" onClick={exportar}>
-            <IconoExcel className="size-4" /> Descargar Excel
-          </button>
-          <button type="button" className="boton-primario" onClick={() => setEditando("nuevo")}>
-            <IconoMas className="size-4" /> Registrar gasto
-          </button>
-        </div>
+        <p className="max-w-xl text-sm text-tinta-suave">Cada pago que sale del negocio. Las compras de mercadería aparecen solas cuando las cargás en "Stock y compras".</p>
+        <button type="button" className="boton-primario" onClick={() => setEditando("nuevo")}>
+          <IconoMas className="size-4" /> Registrar gasto
+        </button>
       </div>
 
       {vencidos.length > 0 && (
@@ -368,34 +415,10 @@ export default function Gastos() {
         </p>
       )}
 
-      <div className="tarjeta flex flex-wrap items-end gap-3 p-3">
-        <div className="sin-scrollbar flex gap-1 overflow-x-auto" role="group" aria-label="Período">
-          {RANGOS_MES.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              aria-pressed={rango === r.id}
-              onClick={() => setRango(r.id)}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-medium ${rango === r.id ? "bg-tinta text-fondo" : "bg-fondo text-tinta-suave hover:text-tinta"}`}
-            >
-              {r.nombre}
-            </button>
-          ))}
-        </div>
-        {rango === "personalizado" && (
-          <div className="flex gap-2">
-            <label>
-              <span className="etiqueta">Desde</span>
-              <input type="date" className="campo py-1.5" value={desdeTexto} max={hastaTexto} onChange={(e) => setDesdeTexto(e.target.value)} />
-            </label>
-            <label>
-              <span className="etiqueta">Hasta</span>
-              <input type="date" className="campo py-1.5" value={hastaTexto} min={desdeTexto} onChange={(e) => setHastaTexto(e.target.value)} />
-            </label>
-          </div>
-        )}
-        <div className="ml-auto flex flex-wrap gap-2">
-          <select className="campo w-auto py-1.5" value={categoria} onChange={(e) => setCategoria(e.target.value)} aria-label="Categoría">
+      <SelectorFechas valor={fechas} rangos={RANGOS_TODOS}>
+        <label className="min-w-0 flex-1 basis-40 sm:max-w-64">
+          <span className="etiqueta">Categoría</span>
+          <select className="campo" value={categoria} onChange={(e) => setCategoria(e.target.value)}>
             <option value="">Todas las categorías</option>
             {[...new Set([...CATEGORIAS.map((c) => c.nombre), ...gastos.map((g) => g.categoria)])].map((c) => (
               <option key={c} value={c}>
@@ -403,13 +426,16 @@ export default function Gastos() {
               </option>
             ))}
           </select>
-          <select className="campo w-auto py-1.5" value={estado} onChange={(e) => setEstado(e.target.value)} aria-label="Estado">
+        </label>
+        <label className="min-w-0 flex-1 basis-36 sm:max-w-52">
+          <span className="etiqueta">Estado</span>
+          <select className="campo" value={estado} onChange={(e) => setEstado(e.target.value)}>
             <option value="todos">Pagados y pendientes</option>
             <option value="pagado">Solo pagados</option>
             <option value="pendiente">Solo pendientes</option>
           </select>
-        </div>
-      </div>
+        </label>
+      </SelectorFechas>
 
       {!periodo ? (
         <p className="tarjeta p-6 text-center text-sm text-tinta-suave">Elegí un rango de fechas válido.</p>
@@ -420,29 +446,10 @@ export default function Gastos() {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div className="tarjeta border-2 border-tinta p-4">
-              <p className="text-xs text-tinta-suave">Gastos del período</p>
-              <p className="cifras mt-1 text-2xl font-bold">{formatearPesos(totales.total)}</p>
-              <p className="text-xs text-tinta-suave">{textoPeriodo(periodo)}</p>
-            </div>
-            <div className="tarjeta p-4">
-              <p className="text-xs text-tinta-suave">Costos fijos / variables</p>
-              <p className="cifras mt-1 text-sm">
-                <strong>{formatearPesos(totales.fijo)}</strong> fijos
-              </p>
-              <p className="cifras text-sm">
-                <strong>{formatearPesos(totales.variable)}</strong> variables
-              </p>
-            </div>
-            <div className="tarjeta p-4">
-              <p className="text-xs text-tinta-suave">Pagado en el período</p>
-              <p className="cifras mt-1 text-xl font-bold text-emerald-700">{formatearPesos(totales.pagado)}</p>
-            </div>
-            <div className="tarjeta p-4">
-              <p className="text-xs text-tinta-suave">Por pagar (todas las fechas)</p>
-              <p className="cifras mt-1 text-xl font-bold text-brasa">{formatearPesos(totalPorPagar)}</p>
-              <p className="text-xs text-tinta-suave">{cantidad(resultado.pendientes.length, "factura pendiente", "facturas pendientes")}</p>
-            </div>
+            <Dato titulo="Gastos del período" valor={formatearPrecio(totales.total)} destacado />
+            <Dato titulo="Pagado en el período" valor={formatearPrecio(totales.pagado)} tono="text-emerald-700" />
+            <Dato titulo="Fijos y variables" valor={formatearPrecio(totales.fijo)} detalle={`fijos · ${formatearPrecio(totales.variable)} variables`} />
+            <Dato titulo="Por pagar (todas las fechas)" valor={formatearPrecio(totalPorPagar)} tono="text-brasa" detalle={cantidad(resultado.pendientes.length, "factura pendiente", "facturas pendientes")} />
           </div>
 
           {totales.categorias.length > 0 && (
@@ -467,76 +474,35 @@ export default function Gastos() {
             </div>
           )}
 
-          {filtrados.length === 0 ? (
-            <div className="tarjeta p-8 text-center text-tinta-suave">No hay gastos en este período con ese filtro.</div>
-          ) : (
-            <div className="tarjeta overflow-x-auto">
-              <table className="cifras w-full min-w-[820px] text-left text-sm">
-                <thead className="text-xs text-tinta-suave">
-                  <tr className="border-b border-borde">
-                    <th className="px-3 py-2.5 font-medium">Fecha</th>
-                    <th className="px-3 py-2.5 font-medium">Descripción</th>
-                    <th className="px-3 py-2.5 font-medium">Categoría</th>
-                    <th className="px-3 py-2.5 font-medium">Estado</th>
-                    <th className="px-3 py-2.5 text-right font-medium">Monto</th>
-                    <th className="px-3 py-2.5 text-right font-medium">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtrados.map((g) => {
-                    const vencido = g.estado === "pendiente" && g.vencimiento && g.vencimiento < hoy;
-                    return (
-                      <tr key={g.id} className="border-b border-borde/60 last:border-0 hover:bg-borde/30">
-                        <td className="px-3 py-2.5 whitespace-nowrap">{formatearFecha(g.fecha)}</td>
-                        <td className="max-w-64 px-3 py-2.5">
-                          <span className="block truncate font-medium">{g.descripcion}</span>
-                          <span className="block truncate text-xs text-tinta-suave">
-                            {[g.proveedor, g.comprobante && `Comp. ${g.comprobante}`].filter(Boolean).join(" · ") || "—"}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span className="block">{g.categoria}</span>
-                          <span className="text-xs text-tinta-suave">{g.tipo === "fijo" ? "Fijo" : "Variable"}</span>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          {g.estado === "pagado" ? (
-                            <span className="text-xs">
-                              <span className="font-semibold text-emerald-700">Pagado</span>
-                              <span className="block text-tinta-suave">
-                                {METODOS_GASTO[g.metodo]}
-                                {g.caja_id && " · de la caja"}
-                              </span>
-                            </span>
-                          ) : (
-                            <span className={`text-xs font-semibold ${vencido ? "text-rojo" : "text-brasa"}`}>
-                              {vencido ? "Vencido" : "Pendiente"}
-                              {g.vencimiento && <span className="block font-normal text-tinta-suave">Vence {formatearFecha(g.vencimiento)}</span>}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">{formatearPesos(g.monto)}</td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex justify-end gap-1">
-                            {g.estado === "pendiente" && (
-                              <button type="button" className="boton-secundario px-2.5 py-1.5 text-xs" onClick={() => setAPagar(g)}>
-                                <IconoCheck className="size-4" /> Pagar
-                              </button>
-                            )}
-                            <button type="button" className="boton-secundario px-2.5 py-1.5" onClick={() => setEditando(g)} aria-label="Editar gasto" title="Editar">
-                              <IconoEditar className="size-4" />
-                            </button>
-                            <button type="button" className="boton-secundario px-2.5 py-1.5 hover:text-rojo" onClick={() => setABorrar(g)} aria-label="Borrar gasto" title="Borrar">
-                              <IconoBasura className="size-4" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Uno por uno</h2>
+            <button type="button" className="boton-secundario min-h-11" onClick={exportar}>
+              <IconoExcel className="size-4" /> Excel
+            </button>
+          </div>
+          <TablaPaginada
+            columnas={columnas}
+            filas={filtrados}
+            porPagina={10}
+            reinicio={`${clave}-${categoria}-${estado}`}
+            nombre="gastos"
+            vacio="No hay gastos en este período con ese filtro."
+            acciones={(g) => (
+              <>
+                {g.estado === "pendiente" && (
+                  <button type="button" className="boton-secundario min-h-10 px-3 text-xs" onClick={() => setAPagar(g)}>
+                    <IconoCheck className="size-4" /> Pagar
+                  </button>
+                )}
+                <button type="button" className="boton-secundario size-10 p-0" onClick={() => setEditando(g)} aria-label={`Editar ${g.descripcion}`}>
+                  <IconoEditar className="size-4" />
+                </button>
+                <button type="button" className="boton-secundario size-10 p-0 hover:text-rojo" onClick={() => setABorrar(g)} aria-label={`Borrar ${g.descripcion}`}>
+                  <IconoBasura className="size-4" />
+                </button>
+              </>
+            )}
+          />
         </>
       )}
 

@@ -48,19 +48,19 @@ export function hojaProductos(ventas, subtitulo) {
       { titulo: "Cantidad", clave: "cantidad", tipo: "entero", ancho: 10 },
       { titulo: "Precio unitario", clave: "precio_unitario", tipo: "moneda", ancho: 15 },
       { titulo: "Subtotal", clave: "subtotal", tipo: "moneda", ancho: 15 },
-      { titulo: "Regalo", valor: (f) => (f.regalo ? "Sí" : ""), ancho: 9 },
+      { titulo: "Sin cargo", valor: (f) => (f.regalo ? "Sí" : ""), ancho: 9 },
     ],
     filas,
     totales: ["cantidad", "subtotal"],
-    notas: ["Los regalos (cortesías) van a $ 0: lo que valen en la carta está en la hoja Regalos."],
+    notas: ["Los productos sin cargo van a $ 0: lo que valen en la carta está en la hoja Sin cargo."],
   };
 }
 
-// Regalos (cortesías): lo que se dio sin cobrar, valuado a precio de carta
-export function hojaRegalos(regalos, subtitulo) {
+// Productos sin cargo: lo que se dio sin cobrar, valuado a precio de carta
+export function hojaSinCargo(regalos, subtitulo) {
   return {
-    nombre: "Regalos",
-    titulo: "Regalos y cortesías",
+    nombre: "Sin cargo",
+    titulo: "Productos sin cargo",
     subtitulo,
     columnas: [
       { titulo: "Fecha y hora", clave: "created_at", tipo: "fechaHora", ancho: 17, valor: (r) => r.ventas?.created_at },
@@ -68,15 +68,15 @@ export function hojaRegalos(regalos, subtitulo) {
       { titulo: "Turno", valor: (r) => turno(r.ventas?.turno), ancho: 11 },
       { titulo: "Cuenta / cliente", valor: (r) => r.ventas?.cliente_nombre ?? "", ancho: 24 },
       { titulo: "Producto", clave: "nombre", ancho: 32 },
-      { titulo: "Motivo", ancho: 30, ajustar: true, valor: (r) => (r.detalle ?? "").replace(/^Regalo( · )?/, "").replaceAll('"', "") },
+      { titulo: "Motivo", ancho: 30, ajustar: true, valor: (r) => (r.detalle ?? "").replace(/^(Sin cargo|Regalo)( · )?/, "").replaceAll('"', "") },
       { titulo: "Cantidad", clave: "cantidad", tipo: "entero", ancho: 10 },
       { titulo: "Precio de carta", clave: "precio_lista", tipo: "moneda", ancho: 15 },
-      { titulo: "Valor regalado", clave: "valor", tipo: "moneda", ancho: 15, valor: (r) => Number(r.precio_lista ?? 0) * r.cantidad },
+      { titulo: "Valor sin cargo", clave: "valor", tipo: "moneda", ancho: 15, valor: (r) => Number(r.precio_lista ?? 0) * r.cantidad },
     ],
     filas: regalos,
     totales: ["cantidad", "valor"],
     notas: [
-      "Los regalos no se cobran y descuentan el stock. El valor es el precio de venta de la carta: lo que se dejó de cobrar.",
+      "Los productos sin cargo no se cobran y descuentan el stock. El valor es el precio de venta de la carta: lo que se dejó de cobrar.",
       "No se suman a los gastos: lo que costó la mercadería ya está cargado en Gastos cuando se compró.",
     ],
   };
@@ -238,16 +238,16 @@ export function hojaVendidoProductos(resumen, subtitulo) {
       { titulo: "Producto", clave: "nombre", ancho: 32 },
       { titulo: "Categoría", clave: "categoria", ancho: 24 },
       { titulo: "Unidades vendidas", clave: "vendidas", tipo: "entero", ancho: 12 },
-      { titulo: "Unidades regaladas", clave: "regaladas", tipo: "entero", ancho: 12 },
+      { titulo: "Unidades sin cargo", clave: "regaladas", tipo: "entero", ancho: 12 },
       { titulo: "Facturado", clave: "facturado", tipo: "moneda", ancho: 15 },
       { titulo: "Precio promedio", clave: "precioPromedio", tipo: "moneda", ancho: 15 },
       { titulo: "% de lo facturado", clave: "parte", tipo: "porcentaje", ancho: 12 },
-      { titulo: "Regalado a precio de carta", clave: "valorRegalado", tipo: "moneda", ancho: 16 },
+      { titulo: "Sin cargo, a precio de carta", clave: "valorRegalado", tipo: "moneda", ancho: 16 },
     ],
     filas: resumen.productos,
     totales: ["vendidas", "regaladas", "facturado", "valorRegalado"],
     notas: [
-      "Solo ventas cobradas, por fecha del pedido. Las unidades regaladas no se cobran y no suman al facturado.",
+      "Solo ventas cobradas, por fecha del pedido. Las unidades sin cargo no se cobran y no suman al facturado.",
       "El facturado total es igual a las ventas cobradas del mismo período en Finanzas.",
     ],
   };
@@ -262,7 +262,7 @@ export function hojaVendidoCategorias(resumen, subtitulo) {
       { titulo: "Categoría", clave: "categoria", ancho: 28 },
       { titulo: "Productos distintos", clave: "productos", tipo: "entero", ancho: 12 },
       { titulo: "Unidades vendidas", clave: "vendidas", tipo: "entero", ancho: 12 },
-      { titulo: "Unidades regaladas", clave: "regaladas", tipo: "entero", ancho: 12 },
+      { titulo: "Unidades sin cargo", clave: "regaladas", tipo: "entero", ancho: 12 },
       { titulo: "Facturado", clave: "facturado", tipo: "moneda", ancho: 15 },
       { titulo: "% de lo facturado", clave: "parte", tipo: "porcentaje", ancho: 12 },
     ],

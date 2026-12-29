@@ -3,7 +3,7 @@ import { fechaInput } from "../../lib/formato";
 import { imprimirCuenta, imprimirTicket } from "../../lib/impresion";
 import { desdeInput } from "./ventasUtils";
 
-// Turno con su cuenta: el alquiler, lo que consumieron (bebidas, comida, regalos) y lo pagado
+// Turno con su cuenta: el alquiler, lo que consumieron (bebidas, comida, lo que va sin cargo) y lo pagado
 export const COLUMNAS_TURNO =
   "*, ventas(id, numero, estado, total, created_at, cliente_nombre, turno, origen, nota, venta_items(*), pagos(id, metodo, monto, nota, usuario, cliente_id, clientes(nombre)))";
 

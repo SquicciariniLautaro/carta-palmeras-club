@@ -243,7 +243,7 @@ export default function FormComida({ comida, categorias, turno = "noche", onCerr
             />
             <p className="mt-1 text-xs text-tinta-suave">
               Stock actual: <strong>{comida?.stock ?? "sin cargar"}</strong>. El stock no se escribe acá: se suma con "Cargar mercadería" y se
-              corrige con "Ajustar", en la pestaña Stock, así queda todo en el historial.
+              corrige con el conteo de la semana, en Rentabilidad, así queda todo anotado.
               {conCarta && " Con stock 0 deja de verse en la carta online."}
             </p>
             <ErrorCampo mensaje={errores.stock_minimo} />

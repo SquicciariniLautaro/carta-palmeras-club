@@ -1,5 +1,5 @@
 // Vendido por producto: suma las líneas de las ventas cobradas por producto y
-// por categoría. Lo usan la sección "Vendido por producto" y los Excel.
+// por categoría. Lo usan Rentabilidad y los Excel.
 
 export const SIN_CATEGORIA = "Sin categoría (producto borrado)";
 export const CATEGORIA_CANCHA = "Alquiler de cancha";

@@ -26,9 +26,22 @@ export function notaParaRegistro({ nota, entrega, direccion }) {
 }
 
 export function armarMensajePedido({ numero, items, total, cliente, nota, entrega, direccion }) {
-  const lineas = items.map(
-    (i) => `*${i.cantidad}x* ${i.nombre}${i.detalle ? ` (${i.detalle})` : ""} - ${formatearPrecio(i.subtotal)}`
-  );
+  // Los productos de un combo o 2x1 van juntos, debajo del nombre de la promo
+  const lineas = [];
+  let grupo = null;
+  for (const i of items) {
+    const detalle = i.detalle ? ` (${i.detalle})` : "";
+    if (!i.grupo) {
+      lineas.push(`*${i.cantidad}x* ${i.nombre}${detalle}${i.promo ? ` [${i.promo}]` : ""} - ${formatearPrecio(i.subtotal)}`);
+      continue;
+    }
+    if (i.grupo !== grupo) {
+      grupo = i.grupo;
+      const suma = items.filter((x) => x.grupo === grupo).reduce((acc, x) => acc + Number(x.subtotal), 0);
+      lineas.push(`*Promo ${i.promo}* - ${formatearPrecio(suma)}`);
+    }
+    lineas.push(`   ${i.cantidad}x ${i.nombre}${detalle}`);
+  }
 
   const partes = [`¡Hola ${NEGOCIO.nombre}! Quiero hacer este pedido:`, ""];
   partes.push(`*Pedido #${numero}*`);
